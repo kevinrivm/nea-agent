@@ -43,6 +43,9 @@ logger = logging.getLogger("nea.crm.brains")
 
 # vocerocrm-cloud 243: lo más que se espera a una fuente de consulta.
 TIEMPO_DE_FUENTE = 5.0
+# vocerocrm-cloud 248 — Mandar un PDF sube el archivo a Meta antes de enviarlo:
+# más que una búsqueda, menos que dejar al cliente esperando sin fin.
+TIEMPO_DE_DOCUMENTO = 30.0
 
 # vocerocrm-cloud 237: el CRM sabe rechazar la respuesta de un turno que el
 # cliente dejó atrás (escribió otra vez mientras Nea pensaba). Lo anuncia en
@@ -167,6 +170,38 @@ class BrainsCrmClient(CrmClient):
         )
         if response.status_code != 200:
             raise CrmError(f"fuente {source_id}: HTTP {response.status_code}")
+        return _payload(response)
+
+    async def enviar_documento(
+        self, conversation_id: str, document_id: str, reenviar: bool = False
+    ) -> dict[str, Any]:
+        """vocerocrm-cloud 248 — `POST /api/brains/documentos/enviar`.
+
+        El CRM manda el PDF por el canal de la conversación. Con el
+        `dispatchId` es idempotente: el reintento del mismo turno no lo manda
+        dos veces. Un 409 o 422 es una negativa con código (`ya_enviado`,
+        `limite_de_documentos`, `ai_paused`, `canal_sin_documentos`…) y viaja
+        como `CrmConflict`; lo demás es `CrmError`.
+        """
+        cuerpo: dict[str, Any] = {
+            "dispatchId": self.despacho_de(conversation_id),
+            "conversationId": conversation_id,
+            "documentId": document_id,
+        }
+        if reenviar:
+            cuerpo["reenviar"] = True
+        if self.supports_superado:
+            cuerpo["dropIfSuperseded"] = True
+        response = await self._request(
+            "POST",
+            "/api/brains/documentos/enviar",
+            json=cuerpo,
+            timeout=TIEMPO_DE_DOCUMENTO,
+        )
+        if response.status_code in (404, 409, 422):
+            raise CrmConflict(_conflict_code(response) or f"http_{response.status_code}")
+        if not response.is_success:
+            raise CrmError(f"documento {document_id}: HTTP {response.status_code}")
         return _payload(response)
 
     async def list_bookings(self, conversation_id: str) -> list[dict[str, Any]]:

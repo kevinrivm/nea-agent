@@ -336,6 +336,89 @@ def con_consultar_fuente(
     return schemas + [schema_consultar_fuente(fuentes)] if fuentes else schemas
 
 
+# vocerocrm-cloud 248 — Documentos que manda el agente. El CRM pone el tope de
+# verdad (2 por despacho); este evita gastar llamadas que va a rechazar.
+MAX_DOCUMENTOS_POR_TURNO = 2
+
+
+def documentos_del_contexto(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """`documents` del contexto: `[{id, name, whenToUse, departures}]`."""
+    crudos = (context or {}).get("documents")
+    if not isinstance(crudos, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for d in crudos:
+        if not isinstance(d, dict):
+            continue
+        id_, name = d.get("id"), d.get("name")
+        if not (isinstance(id_, str) and id_ and isinstance(name, str) and name.strip()):
+            continue
+        cuando = d.get("whenToUse")
+        salidas = d.get("departures")
+        out.append(
+            {
+                "id": id_,
+                "name": name.strip(),
+                "whenToUse": cuando.strip() if isinstance(cuando, str) else "",
+                "departures": [x for x in salidas if isinstance(x, str) and x.strip()][:10]
+                if isinstance(salidas, list)
+                else [],
+            }
+        )
+    return out
+
+
+def schema_enviar_documento(documentos: list[dict[str, Any]]) -> dict[str, Any]:
+    lineas = []
+    for d in documentos:
+        linea = f"- {d['id']}: {d['name']}"
+        if d["whenToUse"]:
+            linea += f" — {d['whenToUse']}"
+        if d["departures"]:
+            linea += f" (salidas: {'; '.join(d['departures'])})"
+        lineas.append(linea)
+    return {
+        "type": "function",
+        "function": {
+            "name": "enviar_documento",
+            "description": (
+                "Le manda al cliente por WhatsApp un PDF del negocio (folleto, "
+                "itinerario, lista de precios). Úsala cuando el cliente pide "
+                "información de algo que un documento cubre, según «cuándo "
+                "mandarlo». Sale ANTES de tu texto: en tu mensaje preséntalo "
+                "(«te mandé el folleto con el itinerario»), sin pegar enlaces. "
+                "Si no devuelve ok, NO digas que lo mandaste. Documentos:\n"
+                + "\n".join(lineas)
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "documento": {
+                        "type": "string",
+                        "enum": [d["id"] for d in documentos],
+                        "description": "El id del documento",
+                    },
+                    "reenviar": {
+                        "type": "boolean",
+                        "description": (
+                            "true solo si el cliente pide que se lo mandes OTRA "
+                            "vez (no le llegó, lo perdió)"
+                        ),
+                    },
+                },
+                "required": ["documento"],
+            },
+        },
+    }
+
+
+def con_enviar_documento(
+    schemas: list[dict[str, Any]], documentos: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """El catálogo del turno más `enviar_documento` si el negocio tiene documentos."""
+    return schemas + [schema_enviar_documento(documentos)] if documentos else schemas
+
+
 def _sin_acentos(texto: str) -> str:
     import unicodedata
 
@@ -607,8 +690,12 @@ class ToolRuntime:
         etapas: list[str] | None = None,
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
+        documentos: list[dict[str, Any]] | None = None,
     ) -> None:
         self._ctx = ctx
+        # vocerocrm-cloud 248 — qué PDFs puede mandar (`documents` del contexto).
+        self.documentos: list[dict[str, Any]] = list(documentos or [])
+        self.documentos_enviados: list[str] = []
         # vocerocrm-cloud 243 — dónde puede buscar (`sources` del contexto).
         self.fuentes: list[dict[str, str]] = list(fuentes or [])
         self.consultas_fuente = 0
@@ -664,6 +751,8 @@ class ToolRuntime:
                 return self._handoff(args)
             if name == "consultar_fuente" and self.fuentes:
                 return await self._consultar_fuente(args)
+            if name == "enviar_documento" and self.documentos:
+                return await self._enviar_documento(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -1210,6 +1299,68 @@ class ToolRuntime:
                 "escribió distinto, puedes buscar una variante una vez más."
             )
         return r
+
+    async def _enviar_documento(self, args: dict[str, Any]) -> dict[str, Any]:
+        """vocerocrm-cloud 248 — `POST /api/brains/documentos/enviar`.
+
+        El CRM manda el PDF por el canal de la conversación ANTES de que salga
+        el texto del turno. Lo que vuelve le dice al modelo si puede decir
+        «te lo mandé»: si no salió, no puede.
+        """
+        doc = next((d for d in self.documentos if d["id"] == args.get("documento")), None)
+        if doc is None:
+            return {
+                "ok": False,
+                "error": "documento_desconocido",
+                "documentos": [d["id"] for d in self.documentos],
+            }
+        if doc["id"] in self.documentos_enviados:
+            return {"ok": True, "nota": "ya lo mandaste en este turno; no lo repitas"}
+        if len(self.documentos_enviados) >= MAX_DOCUMENTOS_POR_TURNO:
+            return {
+                "ok": False,
+                "error": "limite_de_documentos",
+                "detalle": "ya mandaste dos documentos; contesta con lo que hay",
+            }
+        enviar = getattr(self._ctx.crm, "enviar_documento", None)
+        if enviar is None:
+            return {
+                "ok": False,
+                "error": "sin_documentos",
+                "detalle": "no puedes mandar archivos aquí; NO digas que lo mandaste",
+            }
+        try:
+            await enviar(self._crm_conv_id, doc["id"], reenviar=args.get("reenviar") is True)
+        except CrmConflict as exc:
+            if exc.code == "ya_enviado":
+                return {
+                    "ok": False,
+                    "error": "ya_enviado",
+                    "detalle": (
+                        "ese documento ya le llegó hace poco: no lo mandes otra vez; "
+                        "dile que lo tiene arriba en el chat. Solo si el cliente pide "
+                        "que se lo reenvíes, vuelve a llamar con reenviar=true"
+                    ),
+                }
+            logger.warning("enviar_documento %s: el CRM no lo mandó (%s)", doc["id"], exc.code)
+            return {
+                "ok": False,
+                "error": exc.code or "no_enviado",
+                "detalle": "no salió el documento: NO digas que lo mandaste; contesta con texto",
+            }
+        except CrmError as exc:
+            logger.warning("enviar_documento %s: falló contra el CRM: %s", doc["id"], exc)
+            return {
+                "ok": False,
+                "error": "no_enviado",
+                "detalle": "no salió el documento: NO digas que lo mandaste; contesta con texto",
+            }
+        self.documentos_enviados.append(doc["id"])
+        return {
+            "ok": True,
+            "enviado": doc["name"],
+            "nota": "ya le llegó el PDF; en tu mensaje preséntalo en una frase, sin enlaces",
+        }
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
         self.handoff_reason = str(args.get("reason") or "lead_request")

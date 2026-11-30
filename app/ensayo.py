@@ -125,6 +125,21 @@ class CrmDeEnsayo:
 
     # -------------------------------------------- escritura (simulada) ---
 
+    async def enviar_documento(
+        self, conversation_id: str, document_id: str, reenviar: bool = False
+    ) -> dict[str, Any]:
+        """vocerocrm-cloud 248: en el ensayo no sale ningún archivo."""
+        nombre = next(
+            (
+                d.get("name")
+                for d in (self._contexto.get("documents") or [])
+                if isinstance(d, dict) and d.get("id") == document_id
+            ),
+            None,
+        )
+        self.eventos.append({"type": "document", "documentId": document_id, "name": nombre})
+        return {"message": {"id": f"msg_ensayo_doc_{len(self.eventos)}", "status": "sent"}, "simulated": True}
+
     async def send_message(self, conversation_id: str, text: str, dispatch_id: str = "") -> dict[str, Any]:
         self._n += 1
         self.eventos.append({"type": "message", "text": text})

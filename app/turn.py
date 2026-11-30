@@ -50,6 +50,8 @@ from app.tools import (
     etapas_siguientes,
     profesionales_del_contexto,
     fuentes_del_contexto,
+    con_enviar_documento,
+    documentos_del_contexto,
     con_consultar_fuente,
     solo_encendidas,
     tool_schemas,
@@ -565,6 +567,7 @@ async def _responder(
         etapas=etapas_siguientes(context),
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
+        documentos=documentos_del_contexto(context),
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -992,7 +995,7 @@ async def _tool_loop(
     for _ in range(MAX_TOOL_ROUNDS):
         reply = await ctx.llm.complete(
             messages,
-            tools=con_consultar_fuente(
+            tools=con_enviar_documento(con_consultar_fuente(
                 solo_encendidas(
                     con_mover_etapa(
                         tool_schemas(
@@ -1005,7 +1008,7 @@ async def _tool_loop(
                     getattr(runtime, "_profile", None),
                 ),
                 getattr(runtime, "fuentes", []),
-            ),
+            ), getattr(runtime, "documentos", [])),
         )
         if not reply.tool_calls:
             # Turno de puro texto. Vacío es "" (el modelo no escribió nada);
