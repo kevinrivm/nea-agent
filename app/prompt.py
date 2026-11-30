@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import json
 from app.profile import BusinessProfile
 from app.state import Conversation, OfferedSlot
-from app.tools import etapas_siguientes, fuentes_del_contexto
+from app.tools import documentos_del_contexto, etapas_siguientes, fuentes_del_contexto
 
 DEFAULT_TZ = ZoneInfo("America/Mexico_City")
 
@@ -320,6 +320,27 @@ def _lineas_fuentes(context: dict | None) -> list[str]:
     ]
 
 
+def _lineas_documentos(context: dict | None) -> list[str]:
+    """vocerocrm-cloud 248 — los PDFs que el agente puede mandar.
+
+    Sin `documents` (sin la bandera, sin documentos encendidos o un CRM de
+    antes) no se dice nada y el prompt queda idéntico.
+    """
+    documentos = documentos_del_contexto(context)
+    if not documentos:
+        return []
+    nombres = ", ".join(f"«{d['name']}»" for d in documentos)
+    return [
+        f"- DOCUMENTOS que puedes mandar por aquí: {nombres}. Cuando el cliente "
+        "pide información, fechas, itinerario o precios de algo que uno cubre, "
+        "mándalo con enviar_documento y en tu texto dilo en una frase («te mandé "
+        "el folleto con el itinerario completo»); el texto sigue respondiendo su "
+        "pregunta. Un documento por tema, y no lo vuelvas a mandar si ya está en "
+        "la conversación. Nunca digas que mandaste algo si la herramienta no "
+        "devolvió ok."
+    ]
+
+
 def _lineas_profesionales(context: dict | None) -> list[str]:
     """vocero-cloud 233 — un número, varios profesionales.
 
@@ -521,6 +542,7 @@ def build_system_prompt(
             )
 
     lines.extend(_lineas_fuentes(context))
+    lines.extend(_lineas_documentos(context))
 
     contact = (context or {}).get("contact") or {}
     lead = (context or {}).get("lead") or {}
