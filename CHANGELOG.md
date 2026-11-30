@@ -8,6 +8,15 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Nuevo
 
+- **Documentos que manda el agente** (vocerocrm-cloud 248). Si el contexto
+  trae `documents` (los PDFs que el negocio subió al CRM, con «cuándo
+  mandarlo» y sus salidas próximas), el modelo tiene `enviar_documento` y el
+  prompt le pide mandar el folleto cuando el cliente pide información que
+  uno cubre. Manda por `POST /api/brains/documentos/enviar` (30 s de tope,
+  2 por turno, el mismo no se repite en el turno) ANTES del texto. Si el CRM
+  no lo mandó (`ya_enviado`, `canal_sin_documentos`, un fallo), el modelo lo
+  sabe y no puede decir que lo mandó. Sin `documents` nada cambia. El ensayo
+  no manda nada y lo anota como `document`.
 - **Fuentes de consulta** (vocerocrm-cloud 243). Si el contexto trae
   `sources` (el catálogo, la lista de precios o las existencias que el
   negocio subió al CRM), el modelo tiene `consultar_fuente` y el prompt le
