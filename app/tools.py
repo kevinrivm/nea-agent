@@ -385,9 +385,9 @@ def schema_enviar_documento(documentos: list[dict[str, Any]]) -> dict[str, Any]:
                 "Le manda al cliente por WhatsApp un PDF del negocio (folleto, "
                 "itinerario, lista de precios). Úsala cuando el cliente pide "
                 "información de algo que un documento cubre, según «cuándo "
-                "mandarlo». Sale ANTES de tu texto: en tu mensaje preséntalo "
-                "(«te mandé el folleto con el itinerario»), sin pegar enlaces. "
-                "Si no devuelve ok, NO digas que lo mandaste. Documentos:\n"
+                "mandarlo». Llámala ANTES de escribir tu respuesta: el PDF sale "
+                "primero y tu texto después. Solo si devolvió ok puedes decir en "
+                "tu texto que se lo mandaste, sin pegar enlaces. Documentos:\n"
                 + "\n".join(lineas)
             ),
             "parameters": {
