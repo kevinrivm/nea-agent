@@ -238,3 +238,57 @@ async def test_el_cliente_manda_despacho_y_traduce_las_negativas():
         raise AssertionError("debió negar")
     except CrmConflict as exc:
         assert exc.code == "canal_sin_documentos"
+
+
+# ------------------------------------------------------------ el candado
+
+
+async def test_dice_que_lo_mando_sin_mandarlo_y_se_corrige_mandandolo(respx_mock):
+    """Caso real (adventuresgi, 1-dic-2026): «te mandé el folleto» sin llamar la herramienta."""
+    ctx = make_ctx()
+    rutas = _con_documentos(respx_mock, [FOLLETO])
+    pedidos = _crm_que_manda(ctx, [])
+    ctx.llm.replies = [
+        LlmReply(content="¡Claro! Te mandé el folleto con todos los detalles 🙌"),
+        _llamada("doc_malinche"),
+        LlmReply(content="Te acabo de mandar el folleto con el itinerario 🏔️"),
+    ]
+    await _turno(ctx, "me pasas info de la malinche?")
+    assert pedidos == [("doc_malinche", False)]
+    correccion = [m["content"] for m in ctx.llm.calls[1]["messages"] if m.get("role") == "system"][-1]
+    assert "no llamaste enviar_documento" in correccion
+    assert rutas["messages"].called
+    assert not rutas["handoff"].called
+
+
+async def test_si_insiste_sin_mandarlo_pasa_a_una_persona(respx_mock):
+    ctx = make_ctx()
+    rutas = _con_documentos(respx_mock, [FOLLETO])
+    pedidos = _crm_que_manda(ctx, [])
+    ctx.llm.replies = [
+        LlmReply(content="Te mandé el folleto 🙌"),
+        LlmReply(content="Ya te lo mandé, revísalo."),
+    ]
+    await _turno(ctx, "info de la malinche")
+    assert pedidos == []
+    assert rutas["handoff"].called
+
+
+async def test_hablar_de_un_folleto_ya_mandado_no_dispara_el_candado(respx_mock):
+    ctx = make_ctx()
+    rutas = _con_documentos(respx_mock, [FOLLETO])
+    _crm_que_manda(ctx, [])
+    ctx.llm.replies = [LlmReply(content="El folleto que te mandé cubre diciembre; lo tienes arriba 👆")]
+    await _turno(ctx, "y diciembre?")
+    assert len(ctx.llm.calls) == 1
+    assert rutas["messages"].called
+    assert not rutas["handoff"].called
+
+
+async def test_sin_documentos_la_frase_no_se_revisa(respx_mock):
+    ctx = make_ctx()
+    rutas = mock_crm_basics(respx_mock)
+    ctx.llm.replies = [LlmReply(content="Te mandé el folleto por correo ayer.")]
+    await _turno(ctx, "hola")
+    assert len(ctx.llm.calls) == 1
+    assert rutas["messages"].called

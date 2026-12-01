@@ -8,6 +8,7 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Nuevo
 
+- **No dice que mandó un archivo que no mandó** (`afirma_documento_enviado`, vocerocrm-cloud 248). Si la respuesta dice «te mandé el folleto» y en el turno no salió ningún documento, se le pide otra respuesta: que llame `enviar_documento` o que no lo afirme. Si insiste, acuse y traspaso, como la cita que no se agendó. No se dispara al hablar de un envío anterior («el folleto que te mandé», «lo tienes arriba»). Caso real: adventuresgi, 1-dic-2026.
 - **Documentos que manda el agente** (vocerocrm-cloud 248). Si el contexto
   trae `documents` (los PDFs que el negocio subió al CRM, con «cuándo
   mandarlo» y sus salidas próximas), el modelo tiene `enviar_documento` y el
