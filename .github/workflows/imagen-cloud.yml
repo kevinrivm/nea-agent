@@ -1,0 +1,83 @@
+name: imagen-cloud
+
+# La imagen de la Nea de PRODUCCIÓN de Vocero Cloud (app `nea-cloud`) se
+# construye aquí y no en el VPS.
+#
+# Antes Coolify compilaba `Dockerfile` en el servidor de producción, el mismo
+# donde viven el CRM y los negocios: una compilación le quita la CPU a todos.
+# Este workflow arma la imagen de cada push a `main`, la sube como
+# `nea-agent-cloud:<commit>` y le pide el deploy a ese Coolify, que solo la
+# descarga (`Dockerfile.deploy.cloud`).
+#
+# Es otro paquete a propósito: `nea-agent` (sin sufijo) es la imagen PÚBLICA
+# de versión (`v*`, `imagen.yml`) que instala el starter, y no debe llenarse
+# de etiquetas por commit. El de dev es `nea-agent-dev` (`imagen-dev.yml`).
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: imagen-cloud
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGEN: ghcr.io/${{ github.repository }}-cloud
+
+jobs:
+  imagen:
+    name: construir · subir · desplegar (producción)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGEN }}:${{ github.sha }}
+          build-args: |
+            NEA_VERSION=cloud
+            SOURCE_COMMIT=${{ github.sha }}
+          provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Apagado hasta que la app de Coolify esté lista:
+      # DEPLOY_CLOUD_DESDE_ACTIONS=on lo enciende. El token es de Coolify con
+      # permiso solo de `deploy`.
+      - name: Pedir el deploy al Coolify de producción
+        if: vars.DEPLOY_CLOUD_DESDE_ACTIONS == 'on'
+        env:
+          COOLIFY_URL: ${{ vars.COOLIFY_CLOUD_URL }}
+          COOLIFY_APP_UUID: ${{ vars.COOLIFY_CLOUD_APP_UUID }}
+          COOLIFY_DEPLOY_TOKEN: ${{ secrets.COOLIFY_CLOUD_DEPLOY_TOKEN }}
+        run: |
+          curl --fail-with-body --silent --show-error --max-time 60 --request POST \
+            -H "Authorization: Bearer $COOLIFY_DEPLOY_TOKEN" \
+            "$COOLIFY_URL/api/v1/deploy?uuid=$COOLIFY_APP_UUID"
+
+      # La que corre y dos para volver atrás.
+      - name: Borrar imágenes viejas de producción
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ github.event.repository.name }}-cloud
+          package-type: container
+          min-versions-to-keep: 3
