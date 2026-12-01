@@ -333,11 +333,12 @@ def _lineas_documentos(context: dict | None) -> list[str]:
     return [
         f"- DOCUMENTOS que puedes mandar por aquí: {nombres}. Cuando el cliente "
         "pide información, fechas, itinerario o precios de algo que uno cubre, "
-        "mándalo con enviar_documento y en tu texto dilo en una frase («te mandé "
-        "el folleto con el itinerario completo»); el texto sigue respondiendo su "
-        "pregunta. Un documento por tema, y no lo vuelvas a mandar si ya está en "
-        "la conversación. Nunca digas que mandaste algo si la herramienta no "
-        "devolvió ok."
+        "tu PRIMER paso es llamar enviar_documento, antes de escribirle nada. "
+        "Cuando la herramienta devuelva ok, escribes tu mensaje: mencionas en "
+        "una frase que se lo mandaste y sigues respondiendo su pregunta. Si en "
+        "este turno no llamaste enviar_documento, no digas que mandaste, "
+        "compartiste ni adjuntaste nada. Un documento por tema, y no lo vuelvas "
+        "a mandar si ya está en la conversación."
     ]
 
 

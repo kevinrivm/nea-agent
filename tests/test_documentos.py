@@ -101,6 +101,13 @@ def test_con_documentos_la_herramienta_lista_ids_cuando_y_salidas():
     regla = " ".join(_lineas_documentos({"documents": [FOLLETO]}))
     assert "«Folleto La Malinche»" in regla
     assert "enviar_documento" in regla
+    # 1-dic-2026: con una frase de ejemplo («te mandé el folleto…») el modelo la
+    # escribía sin llamar la herramienta. La regla pide la llamada primero y no
+    # le da una frase de envío para copiar.
+    assert "PRIMER paso es llamar enviar_documento" in regla
+    assert "te mandé" not in regla
+    assert "te mandé" not in f["description"]
+    assert "ANTES de escribir tu respuesta" in f["description"]
 
 
 # ------------------------------------------------------------ el turno
