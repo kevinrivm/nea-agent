@@ -8,6 +8,7 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ### Nuevo
 
+- **Primero el documento, luego el texto.** La regla del prompt y la descripción de `enviar_documento` ya no traen una frase de ejemplo para anunciar el envío («te mandé el folleto…»): el modelo la copiaba sin llamar la herramienta y el candado tenía que corregirlo (2 de 4 envíos en la prueba en vivo del 1-dic-2026). Ahora la regla pide llamar `enviar_documento` como primer paso y escribir hasta que devuelva ok.
 - **No dice que mandó un archivo que no mandó** (`afirma_documento_enviado`, vocerocrm-cloud 248). Si la respuesta dice «te mandé el folleto» y en el turno no salió ningún documento, se le pide otra respuesta: que llame `enviar_documento` o que no lo afirme. Si insiste, acuse y traspaso, como la cita que no se agendó. No se dispara al hablar de un envío anterior («el folleto que te mandé», «lo tienes arriba»). Caso real: adventuresgi, 1-dic-2026.
 - **Documentos que manda el agente** (vocerocrm-cloud 248). Si el contexto
   trae `documents` (los PDFs que el negocio subió al CRM, con «cuándo
