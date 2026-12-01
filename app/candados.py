@@ -95,6 +95,44 @@ def afirma_agendado(texto: str | None) -> bool:
     return any(p.search(o) for o in _oraciones(plano) if not o.endswith("?") for p in _AGENDADO)
 
 
+# --- Documento que no se mandó (vocerocrm-cloud 248) --------------------
+
+_ARCHIVO = r"(?:folleto|pdf|documento|archivo|itinerario|brochure|ficha tecnica|lista de precios|formas? de pago|metodos? de pago)"
+_ENVIO = tuple(
+    re.compile(p)
+    for p in (
+        # «te mandé / te acabo de enviar / te compartí el folleto»
+        rf"\bte\s+(?:acabo\s+de\s+)?(?:mande|envie|comparti|adjunte|pase|reenvie|mandar|enviar|compartir|mando|envio|comparto|adjunto|reenvio)\b[^.!?]{{0,40}}\b{_ARCHIVO}",
+        # «ahí te va el folleto», «aquí te dejo el PDF»
+        rf"\b(?:ahi|aqui|alli|aca)\s+(?:te\s+)?(?:va|van|mando|envio|dejo|comparto)\b[^.!?]{{0,40}}\b{_ARCHIVO}",
+        # «te lo mandé», «te la acabo de enviar» (el folleto ya nombrado)
+        r"\bte\s+(?:lo|la|los|las)\s+(?:acabo\s+de\s+)?(?:mande|envie|reenvie|comparti|mandar|enviar)\b",
+    )
+)
+# Hablar de un envío que YA ocurrió en la conversación no es afirmar uno
+# nuevo: «el folleto que te mandé cubre diciembre», «lo tienes arriba».
+_ENVIO_PREVIO = re.compile(
+    r"\bque\s+te\s+(?:mande|envie|comparti|pase|reenvie)\b|\b(?:arriba|antes|ayer|hace rato|mas arriba)\b|\bya\s+(?:lo|la)\s+tienes\b"
+)
+
+
+def afirma_documento_enviado(texto: str | None) -> bool:
+    """¿La respuesta dice que le acaba de mandar un archivo al cliente?
+
+    Sirve para atrapar el caso real del 1-dic-2026 (adventuresgi): «te mandé el
+    folleto con todos los detalles» sin haber llamado `enviar_documento`. El
+    cliente se queda buscando un PDF que nunca llegó.
+    """
+    if not texto:
+        return False
+    for oracion in _oraciones(_plano(texto)):
+        if oracion.rstrip().endswith("?") or _ENVIO_PREVIO.search(oracion):
+            continue
+        if any(p.search(oracion) for p in _ENVIO):
+            return True
+    return False
+
+
 # --- Enlaces inventados ---------------------------------------------------
 
 _URL = re.compile(r"(?:https?://|www\.)[^\s<>()\[\]{}\"'«»]+", re.I)
