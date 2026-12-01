@@ -27,6 +27,7 @@ from app.hostility import ALERT as HOSTILITY_ALERT, hostile_streak
 from app.candados import (
     MANIPULACION_ALERT,
     afirma_agendado,
+    afirma_documento_enviado,
     enlaces_ajenos,
     intenta_manipular,
     promete_traspaso,
@@ -633,6 +634,8 @@ async def _responder(
                 final_text = quitar_enlaces(final_text, ajenos)
             if afirma_agendado(final_text) and not runtime.booked:
                 segundo = "volvió a dar por agendada una cita que no se agendó"
+            elif _documento_no_enviado(final_text, runtime):
+                segundo = "volvió a decir que mandó un documento que no mandó"
         if segundo is not None:
             logger.error(
                 "turno %s: tampoco la segunda sirve (%s) — acuse y traspaso a una persona",
@@ -911,6 +914,13 @@ def _motivo_candado(texto: str | None, runtime: Any, conocido: str) -> str | Non
             "decía que la cita quedó agendada, pero no la agendaste. No la des por "
             "hecha: si falta un dato o un horario, pídelo"
         )
+    if _documento_no_enviado(texto, runtime):
+        return (
+            "decía que le mandaste un documento, pero no llamaste enviar_documento "
+            "y no le llegó nada. Si un documento cubre lo que pide, llama "
+            "enviar_documento AHORA y después escribe; si no, contesta sin decir "
+            "que le mandaste un archivo"
+        )
     ajenos = enlaces_ajenos(texto, conocido)
     if ajenos:
         return (
@@ -918,6 +928,19 @@ def _motivo_candado(texto: str | None, runtime: Any, conocido: str) -> str | Non
             "solo enlaces que aparezcan tal cual en tu información, o no pongas ninguno"
         )
     return None
+
+
+def _documento_no_enviado(texto: str | None, runtime: Any) -> bool:
+    """vocerocrm-cloud 248 — dice que mandó un archivo y en este turno no salió ninguno.
+
+    Solo aplica si el negocio tiene documentos: sin ellos el agente no puede
+    mandar archivos y una frase así es de otro tema.
+    """
+    if not getattr(runtime, "documentos", None):
+        return False
+    if getattr(runtime, "documentos_enviados", None):
+        return False
+    return afirma_documento_enviado(texto)
 
 
 def _correccion(texto: str | None, motivo: str) -> str:

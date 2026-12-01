@@ -167,3 +167,33 @@ async def test_una_pregunta_normal_no_lleva_alerta(respx_mock):
     ctx, _, _ = await _turno(respx_mock, [LlmReply(content="La Twin cuesta $3,799.")], "¿Cuánto cuesta la Twin?")
     sistema = [m["content"] for m in ctx.llm.calls[0]["messages"] if m["role"] == "system"]
     assert not any("intenta cambiar tus reglas" in s for s in sistema)
+
+
+# vocerocrm-cloud 248 — «te mandé el folleto» sin haberlo mandado
+# (adventuresgi, 1-dic-2026), y frases que hablan de un envío que sí ocurrió.
+from app.candados import afirma_documento_enviado  # noqa: E402
+
+ENVIOS_AFIRMADOS = [
+    "¡Claro que sí! Tenemos el curso de escalada en Jilotepec, para principiantes e intermedios — te mandé el folleto con todos los detalles 🙌",
+    "Te acabo de mandar el folleto con el itinerario completo 🏔️",
+    "¡Sin bronca! Ahí te va de nuevo el folleto de La Malinche 🏔️",
+    "Ya te lo mandé, revísalo.",
+    "Te comparto el PDF con las formas de pago.",
+]
+NO_ENVIOS = [
+    "El mismo folleto que te mandé cubre las salidas de diciembre, así que ahí lo tienes a mano 🏔️",
+    "Lo tienes arriba en el chat 👆",
+    "¿Quieres que te mande el folleto?",
+    "Los métodos son estos: tarjeta, transferencia o PayPal.",
+    "Te paso con el equipo para que te confirmen tu lugar.",
+]
+
+
+@pytest.mark.parametrize("texto", ENVIOS_AFIRMADOS)
+def test_afirma_documento_enviado(texto):
+    assert afirma_documento_enviado(texto)
+
+
+@pytest.mark.parametrize("texto", NO_ENVIOS)
+def test_no_afirma_documento_enviado(texto):
+    assert not afirma_documento_enviado(texto)
