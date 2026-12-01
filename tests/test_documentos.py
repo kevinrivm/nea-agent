@@ -108,6 +108,9 @@ def test_con_documentos_la_herramienta_lista_ids_cuando_y_salidas():
     assert "te mandé" not in regla
     assert "te mandé" not in f["description"]
     assert "ANTES de escribir tu respuesta" in f["description"]
+    # Si el cliente lo pide otra vez, se reenvía: sin esta salida el modelo
+    # decía «otra vez van los métodos de pago» sin llamar la herramienta.
+    assert "reenviar=true" in regla
 
 
 # ------------------------------------------------------------ el turno

@@ -338,7 +338,8 @@ def _lineas_documentos(context: dict | None) -> list[str]:
         "una frase que se lo mandaste y sigues respondiendo su pregunta. Si en "
         "este turno no llamaste enviar_documento, no digas que mandaste, "
         "compartiste ni adjuntaste nada. Un documento por tema, y no lo vuelvas "
-        "a mandar si ya está en la conversación."
+        "a mandar si ya está en la conversación, salvo que el cliente lo pida "
+        "otra vez: entonces llama enviar_documento con reenviar=true."
     ]
 
 
