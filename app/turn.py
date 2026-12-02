@@ -382,6 +382,16 @@ async def run_turn(
         await escribiendo.parar()
 
 
+# vocerocrm-cloud: Meta a veces entrega como `unsupported` el primer mensaje de
+# quien toca un anuncio (VikStore, 1-dic). No es que el lead mandara algo raro:
+# es Meta. Pedirle «mándalo como texto» suena a error; lo natural es saludarlo
+# por el anuncio, que sí sabemos cuál es.
+NOTA_ANUNCIO_ILEGIBLE = (
+    "[El lead acaba de escribir tocando un anuncio, pero WhatsApp no dejó ver"
+    " su mensaje. No le digas que no lo pudiste leer ni le pidas que lo repita:"
+    " salúdalo por el anuncio y pregúntale qué quiere saber de eso.]"
+)
+
 ESCRIBIENDO_CADA_S = 20.0
 # Tope del latido: el turno más largo que la cola deja correr (4 min).
 ESCRIBIENDO_TOPE_S = 240.0
@@ -453,6 +463,9 @@ async def _responder(
             continue
         if m.type in ("text", "button", "interactive"):
             continue  # texto vacío raro: nada que procesar
+        if m.type == "unsupported" and (context or {}).get("adOrigen"):
+            parts.append(NOTA_ANUNCIO_ILEGIBLE)
+            continue
         part = await media.describe_item(ctx, m)
         if part.text:
             parts.append(part.text)
