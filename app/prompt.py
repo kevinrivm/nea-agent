@@ -469,6 +469,26 @@ def _linea_cerrada(cerrada: dict) -> str:
     return f"- Su cita del {label} ya no está vigente."
 
 
+# Tope del texto del anuncio en el prompt: Meta lo manda hasta ~2000.
+TEXTO_ANUNCIO_MAX = 600
+
+
+def texto_del_anuncio(ad: dict | None) -> str | None:
+    """El cuerpo del anuncio de origen, en una línea y acotado, o None.
+
+    Viene del `adOrigen.body` que manda el CRM. Lo escribió el anunciante, no el
+    lead, pero igual se aplana: un salto de línea no debe poder abrir una
+    sección nueva del prompt.
+    """
+    body = (ad or {}).get("body")
+    if not isinstance(body, str):
+        return None
+    plano = " ".join(body.split()).replace('"', "'")
+    if not plano:
+        return None
+    return plano if len(plano) <= TEXTO_ANUNCIO_MAX else plano[:TEXTO_ANUNCIO_MAX].rstrip() + "…"
+
+
 def build_system_prompt(
     *,
     profile: BusinessProfile,
@@ -578,12 +598,23 @@ def build_system_prompt(
             "- Ficha actual del lead: " + json.dumps(filled, ensure_ascii=False)
         )
 
-    headline = referral_headline
-    if not headline:
-        ad = (context or {}).get("adOrigen") or {}
-        headline = ad.get("headline")
+    ad = (context or {}).get("adOrigen") or {}
+    headline = referral_headline or ad.get("headline")
+    texto_anuncio = texto_del_anuncio(ad)
     if headline:
         lines.append(f'- El lead llegó desde el anuncio: "{headline}".')
+    if texto_anuncio:
+        if not headline:
+            lines.append("- El lead llegó desde un anuncio.")
+        lines.append(
+            f'- Texto del anuncio: "{texto_anuncio}". Es lo que el lead vio antes de'
+            " escribir: si pregunta algo genérico (precios, info, disponibilidad,"
+            " «¿cómo funciona?»), entiende que pregunta por lo de ESE anuncio y"
+            " contesta sobre eso con el conocimiento del negocio, sin listar todo el"
+            " catálogo. Si el anuncio no deja claro el producto, pregúntale cuál le"
+            " interesó."
+        )
+        headline = headline or "anuncio"
 
     if not conv.greeted:
         lines.append(
