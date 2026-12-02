@@ -201,6 +201,7 @@ def crm_context(
     window_open: bool = True,
     conv_id: str = CRM_CONV_ID,
     ad_headline: str | None = None,
+    ad_body: str | None = None,
 ) -> dict[str, Any]:
     return {
         "contact": {
@@ -218,8 +219,8 @@ def crm_context(
             "handoffAt": None,
         },
         "lead": {"id": "ld_1", "stageName": "Nuevo"},
-        "adOrigen": {"headline": ad_headline, "hasCtwaClid": True}
-        if ad_headline
+        "adOrigen": {"headline": ad_headline, "body": ad_body, "hasCtwaClid": True}
+        if ad_headline or ad_body
         else None,
         "booking": {"next": None},
     }
