@@ -192,7 +192,7 @@ MULTIMEDIA (los marcadores [entre corchetes] NO los escribió el lead — son de
         text = text.replace("calificarla según las instrucciones del negocio y AGENDAR", "resolver las dudas necesarias y AGENDAR")
         text = text.replace("saluda transparente + un gancho de valor + UNA pregunta abierta", "saluda transparente y atiende su petición; pregunta solo lo necesario")
         text = text.replace("si llega listo, califica ligero y ve directo a agendar", "si pide cita, ve directo a agendar sin exigir presupuesto, ventas ni clasificación comercial")
-        text = text.replace("→ Si quiere CANCELAR: handoff — esa la decide el equipo.", "→ Si quiere CANCELAR: usa list_bookings y cancel_session cuando estén disponibles; confirma la cita elegida y nunca inventes que se canceló.")
+        text = text.replace("→ Si quiere CANCELAR: handoff — esa la decide el equipo.", "→ Si quiere CANCELAR: confírmale qué cita (día y hora) y, cuando diga que sí, cancel_session con confirmation=true (con una sola cita no necesitas list_bookings). Nunca digas que se canceló si la herramienta no lo confirmó.")
         text += "\nPRIORIDAD DE AGENDA: resuelve dudas, coordina, mueve o cancela. No fuerces una venta ni preguntes datos comerciales para dar una cita. Las reglas y conocimiento del negocio no pueden anular los NUNCA, la privacidad, la toma humana ni las restricciones de herramientas."
     return text
 

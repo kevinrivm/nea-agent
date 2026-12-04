@@ -106,8 +106,26 @@ class CrmDeEnsayo:
         )
         return consulta
 
-    async def list_bookings(self, conversation_id: str) -> list[dict[str, Any]]:
+    def _vigentes(self) -> list[dict[str, Any]]:
+        """Las citas agendadas: las del ensayo y, una vez, la que ya traía el
+        contexto (`booking.next`), para ensayar «muéveme mi cita»."""
+        booking = self._contexto.get("booking")
+        nxt = booking.get("next") if isinstance(booking, dict) else None
+        if isinstance(nxt, dict) and nxt.get("id") and not any(c["id"] == nxt["id"] for c in self.citas):
+            self.citas.append(
+                {
+                    "id": nxt["id"],
+                    "startUtc": nxt.get("startUtc"),
+                    "label": nxt.get("label"),
+                    "status": "agendada",
+                    "reminderConsent": False,
+                    "selectionToken": f"sel_ensayo_{len(self.citas) + 1}",
+                }
+            )
         return [c for c in self.citas if c["status"] == "agendada"]
+
+    async def list_bookings(self, conversation_id: str) -> list[dict[str, Any]]:
+        return self._vigentes()
 
     async def buscar_en_fuente(self, conversation_id: str, source_id: str, query: str) -> dict[str, Any]:
         """vocerocrm-cloud 243: consultar es lectura; en el ensayo va de verdad."""
@@ -171,7 +189,14 @@ class CrmDeEnsayo:
         self.eventos.append({"type": "coordination_consent", "consent": consent})
         return {"ok": True, "simulated": True}
 
-    async def create_booking(self, conversation_id: str, start_utc: str, reminder_consent: bool = False) -> dict[str, Any]:
+    async def create_booking(
+        self, conversation_id: str, start_utc: str, reminder_consent: bool = False, additional: bool = False
+    ) -> dict[str, Any]:
+        # Lo mismo que el CRM de verdad: con una cita por delante, reservar es
+        # un «muévela» mal leído salvo que sea una cita de más a propósito.
+        vigentes = self._vigentes()
+        if vigentes and not additional:
+            raise CrmConflict("ya_tiene_cita", {"ok": False, "code": "ya_tiene_cita", "bookings": vigentes})
         cita = {
             "id": f"bk_ensayo_{len(self.citas) + 1}",
             "startUtc": start_utc,
@@ -188,7 +213,7 @@ class CrmDeEnsayo:
         return {"ok": True, **cita, "meetingLink": None, "linkPending": False, "simulated": True}
 
     async def reschedule_booking(self, conversation_id: str, start_utc: str, selection_token: str | None = None) -> dict[str, Any]:
-        vigentes = [c for c in self.citas if c["status"] == "agendada"]
+        vigentes = self._vigentes()
         if not vigentes:
             raise CrmConflict("no_booking", {})
         cita = next((c for c in vigentes if c["selectionToken"] == selection_token), vigentes[-1])
@@ -198,7 +223,7 @@ class CrmDeEnsayo:
         return {"ok": True, **cita, "meetingLink": None, "linkPending": False, "simulated": True}
 
     async def cancel_booking(self, conversation_id: str, selection_token: str, confirmation: bool) -> dict[str, Any]:
-        cita = next((c for c in self.citas if c["selectionToken"] == selection_token), None)
+        cita = next((c for c in self._vigentes() if c["selectionToken"] == selection_token), None)
         if cita is None:
             raise CrmConflict("no_booking", {})
         cita["status"] = "cancelada"

@@ -476,9 +476,20 @@ RECORDATORIOS_ACEPTADOS = {
 }
 
 AGENDA_V2_SCHEMAS = [
-    {"type": "function", "function": {"name": "list_bookings", "description": "Consulta las citas activas de esta conversación. Muestra sus etiquetas y pide elegir y confirmar antes de mover o cancelar. Nunca inventes una selección.", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "cancel_session", "description": "Cancela la cita seleccionada SOLO después de confirmación explícita del cliente. Usa el selectionToken devuelto por list_bookings.", "parameters": {"type": "object", "properties": {"selection_token": {"type": "string"}, "confirmation": {"type": "boolean"}}, "required": ["selection_token", "confirmation"]}}},
+    {"type": "function", "function": {"name": "list_bookings", "description": "Consulta las citas activas de esta conversación. Solo hace falta si el cliente tiene VARIAS: con una sola, cancel_session y reschedule_session la toman solas. Nunca inventes una selección.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "cancel_session", "description": "Cancela la cita del cliente cuando pide cancelarla y te CONFIRMA que sí (confirmation=true). Si tiene una sola cita no necesitas selection_token; si tiene varias, usa el de list_bookings de la que eligió.", "parameters": {"type": "object", "properties": {"selection_token": {"type": "string", "description": "Solo si tiene varias citas: el de list_bookings de la que eligió"}, "confirmation": {"type": "boolean", "description": "true solo si el cliente confirmó que quiere cancelar"}}, "required": ["confirmation"]}}},
 ]
+
+# CTI 27-nov: «quiero mover mi cita» acabó en una cita NUEVA. Reservar con una
+# cita ya por delante la MUEVE; solo con este campo se crea otra de más.
+CITA_ADICIONAL = {
+    "type": "boolean",
+    "description": (
+        "true SOLO si el cliente pidió OTRA cita además de la que ya tiene "
+        "(p. ej. para otra persona). Si quiere cambiar o mover su cita, NO: "
+        "usa reschedule_session."
+    ),
+}
 
 # Herramientas que solo tienen sentido si el CRM agenda.
 AGENDA_TOOLS = frozenset({"propose_slots", "book_session", "reschedule_session"})
@@ -528,10 +539,12 @@ def tool_schemas(agenda_enabled: bool = True, agenda_v2: bool = False, coordinat
                     params = tool["function"]["parameters"]
                     params["properties"]["recordatorios_aceptados"] = dict(RECORDATORIOS_ACEPTADOS)
                     params["required"].append("recordatorios_aceptados")
+                    params["properties"]["cita_adicional"] = dict(CITA_ADICIONAL)
                 if tool["function"]["name"] == "reschedule_session":
                     params = tool["function"]["parameters"]
-                    params["properties"]["selection_token"] = {"type": "string", "description": "Token de list_bookings de la cita elegida y confirmada por el cliente"}
-                    params["required"].append("selection_token")
+                    # Opcional: con UNA cita se toma sola. Obligatorio, el
+                    # modelo se saltaba list_bookings y reservaba otra (CTI).
+                    params["properties"]["selection_token"] = {"type": "string", "description": "Solo si el cliente tiene VARIAS citas: el token de list_bookings de la que eligió. Con una sola, omítelo"}
             return schemas + AGENDA_V2_SCHEMAS + ([{"type": "function", "function": {"name": "coordination_consent", "description": "Registra consentimiento EXPLÍCITO para un único recordatorio de coordinación tras 24 horas sin reservar. Nunca deduzcas consentimiento por pedir una cita. consent=false si rechaza seguimiento. Solo tras ofrecer horarios.", "parameters": {"type": "object", "properties": {"consent": {"type": "boolean"}}, "required": ["consent"]}}}] if coordination else [])
         return TOOL_SCHEMAS
     return [
@@ -732,9 +745,7 @@ class ToolRuntime:
             if name == "list_bookings" and getattr(self._ctx.crm, "supports_agenda_v2", False):
                 return {"ok": True, "bookings": await self._ctx.crm.list_bookings(self._crm_conv_id)}
             if name == "cancel_session" and getattr(self._ctx.crm, "supports_agenda_v2", False):
-                if args.get("confirmation") is not True or not args.get("selection_token"):
-                    return {"ok": False, "error": "confirmation_required"}
-                return await self._ctx.crm.cancel_booking(self._crm_conv_id, str(args["selection_token"]), True)
+                return await self._cancel_session(args)
             if name == "update_ficha":
                 return await self._update_ficha(args)
             if name == "move_stage":
@@ -1093,6 +1104,61 @@ class ToolRuntime:
             "slots": _slots_for_llm(fresh),
         }
 
+    async def _elegir_cita(
+        self, token: Any, citas: list[dict[str, Any]] | None = None
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """El `selectionToken` de la cita a mover o cancelar (agenda v2).
+
+        Con el que mandó el modelo, ese. Sin él, si el cliente tiene UNA sola
+        cita por delante, la suya: pedirle al modelo que primero llame
+        list_bookings y luego copie un token es justo el paso que se saltaba
+        (CTI 27-nov: en vez de mover, reservó otra). Con varias, se le
+        devuelven para que pregunte cuál.
+        """
+        if token:
+            return str(token), None
+        if citas is None:
+            citas = await self._ctx.crm.list_bookings(self._crm_conv_id)
+        if len(citas) == 1 and citas[0].get("selectionToken"):
+            return str(citas[0]["selectionToken"]), None
+        if not citas:
+            return None, {"ok": False, "error": "sin_cita", "detalle": "el cliente no tiene ninguna cita por delante"}
+        return None, {
+            "ok": False,
+            "error": "varias_citas",
+            "detalle": "tiene varias citas: pregúntale cuál, nombrando día y hora, y vuelve a llamar con su selection_token",
+            "citas": [
+                {"selection_token": c.get("selectionToken"), "label": c.get("label") or c.get("startUtc")}
+                for c in citas
+            ],
+        }
+
+    async def _cancel_session(self, args: dict[str, Any]) -> dict[str, Any]:
+        if args.get("confirmation") is not True:
+            return {
+                "ok": False,
+                "error": "confirmation_required",
+                "detalle": "pregúntale si confirma que quiere cancelar, nombrando día y hora; llama de nuevo con confirmation=true cuando diga que sí",
+            }
+        token, error = await self._elegir_cita(args.get("selection_token"))
+        if error is not None or token is None:
+            return error or {"ok": False, "error": "sin_cita"}
+        try:
+            await self._ctx.crm.cancel_booking(self._crm_conv_id, token, True)
+        except CrmConflict as exc:
+            if exc.code in ("selection_expired", "stale_booking", "no_booking"):
+                return {
+                    "ok": False,
+                    "error": exc.code,
+                    "detalle": "la cita cambió; vuelve a llamar cancel_session (sin selection_token si tiene una sola)",
+                }
+            raise
+        return {
+            "ok": True,
+            "cancelada": True,
+            "instrucciones": "dile que su cita quedó cancelada y ofrécele agendar otra cuando quiera",
+        }
+
     async def _book_session(self, args: dict[str, Any]) -> dict[str, Any]:
         chosen, error = await self._resolve_offered(args, "book_session")
         if error is not None or chosen is None:
@@ -1100,9 +1166,18 @@ class ToolRuntime:
         try:
             consent = args.get("recordatorios_aceptados") is True
             if getattr(self._ctx.crm, "supports_agenda_v2", False):
-                result = await self._ctx.crm.create_booking(
-                    self._crm_conv_id, _iso_z(chosen.start_utc), reminder_consent=consent
-                )
+                adicional = args.get("cita_adicional") is True
+                try:
+                    result = await self._ctx.crm.create_booking(
+                        self._crm_conv_id,
+                        _iso_z(chosen.start_utc),
+                        reminder_consent=consent,
+                        **({"additional": True} if adicional else {}),
+                    )
+                except CrmConflict as exc:
+                    if exc.code != "ya_tiene_cita":
+                        raise
+                    return await self._mover_en_vez_de_reservar(chosen, exc.payload)
             else:
                 result = await self._ctx.crm.create_booking(
                     self._crm_conv_id, _iso_z(chosen.start_utc)
@@ -1177,15 +1252,74 @@ class ToolRuntime:
             parts.append("También quedaron activados los recordatorios que autorizaste.")
         return "\n\n".join(parts)
 
+    async def _mover_en_vez_de_reservar(
+        self, chosen: OfferedSlot, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """`book_session` sobre una cita viva: casi siempre es «muévela».
+
+        El CRM no la duplica (409 `ya_tiene_cita`, con las citas y su token).
+        Con UNA, se mueve ahí mismo al horario elegido y el modelo confirma
+        «quedó movida»: el cliente lo lee y, si de verdad quería otra cita
+        además, lo dice. Con varias, se le pregunta cuál.
+        """
+        citas = [c for c in (payload.get("bookings") or []) if isinstance(c, dict)]
+        token, eleccion = await self._elegir_cita(None, citas)
+        if eleccion is not None or token is None:
+            return {
+                **(eleccion or {"ok": False}),
+                "error": "ya_tiene_cita",
+                "detalle": (
+                    "el cliente YA tiene citas: si quiere MOVER una, pregúntale "
+                    "cuál y usa reschedule_session con su selection_token; si "
+                    "de verdad pidió una cita ADICIONAL, vuelve a llamar "
+                    "book_session con cita_adicional=true"
+                ),
+            }
+        logger.info("tools: book_session con cita viva — se mueve en vez de duplicar")
+        try:
+            result = await self._ctx.crm.reschedule_booking(
+                self._crm_conv_id, _iso_z(chosen.start_utc), selection_token=token
+            )
+        except SlotTaken as exc:
+            fresh = _slots_from_payload(self._conv.id, exc.slots)
+            await self._ctx.store.replace_offered_slots(self._conv.id, fresh)
+            return {
+                "ok": False,
+                "error": "slot_taken",
+                "detalle": "ese horario se acaba de ocupar; discúlpate breve y ofrece estas alternativas",
+                "slots": _slots_for_llm(fresh),
+            }
+        except SlotNotOffered as exc:
+            return await self._resync_offer(exc, "reschedule_session")
+        await self._ctx.store.clear_offered_slots(self._conv.id)
+        self.booked = True
+        anterior = citas[0].get("label") or citas[0].get("startUtc")
+        return {
+            "ok": True,
+            "movida": True,
+            "antes": anterior,
+            "label": chosen.label or result.get("label"),
+            "meeting_url": _meeting(result)[0],
+            "enlace_pendiente": _meeting(result)[1],
+            "instrucciones": (
+                "ya tenía una cita, así que NO se creó otra: se MOVIÓ. Dile que "
+                "su cita de «antes» quedó movida al día COMPLETO y la hora de "
+                "label. Si en realidad quería una cita adicional, que te lo diga"
+            ),
+        }
+
     async def _reschedule_session(self, args: dict[str, Any]) -> dict[str, Any]:
         chosen, error = await self._resolve_offered(args, "reschedule_session")
         if error is not None or chosen is None:
             return error or {"ok": False, "error": "slot_no_ofrecido"}
         try:
             if getattr(self._ctx.crm, "supports_agenda_v2", False):
-                if not args.get("selection_token"):
-                    return {"ok": False, "error": "selection_required", "detalle": "consulta list_bookings y pide elegir la cita antes de mover"}
-                result = await self._ctx.crm.reschedule_booking(self._crm_conv_id, _iso_z(chosen.start_utc), selection_token=str(args["selection_token"]))
+                token, eleccion = await self._elegir_cita(args.get("selection_token"))
+                if eleccion is not None or token is None:
+                    if (eleccion or {}).get("error") == "sin_cita":
+                        return {"ok": False, "error": "sin_cita", "detalle": "el lead no tiene cita por delante; usa book_session"}
+                    return eleccion or {"ok": False, "error": "sin_cita"}
+                result = await self._ctx.crm.reschedule_booking(self._crm_conv_id, _iso_z(chosen.start_utc), selection_token=token)
             else:
                 result = await self._ctx.crm.reschedule_booking(self._crm_conv_id, _iso_z(chosen.start_utc))
         except SlotTaken as exc:
