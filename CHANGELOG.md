@@ -6,6 +6,13 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
+### Arreglado
+
+- **«Muéveme la cita» ya no crea otra** (vocerocrm-cloud, CTI 27-nov-2026). Con la agenda v2, si el modelo llama `book_session` y el cliente ya tiene una cita por delante, el CRM contesta `409 ya_tiene_cita` con sus citas; con una sola, Nea la MUEVE al horario elegido y el modelo confirma «quedó movida». Con varias, pregunta cuál. Una cita de más solo se crea con `cita_adicional=true` (manda `additional` al CRM, con otra clave de idempotencia).
+- **Mover y cancelar sin `list_bookings` cuando hay una sola cita.** `selection_token` pasa a opcional en `reschedule_session` y `cancel_session`: sin él, Nea toma la única cita del cliente; con varias, devuelve la lista para que pregunte cuál. Cancelar sigue exigiendo `confirmation=true`.
+- **`move_stage` en cloud.** El cliente cloud manda `/api/bot/stage` a `POST /api/brains/stage`; la herramienta aparece en cuanto el CRM pone `lead.nextStages` en el contexto (vocerocrm-cloud, mismo PR).
+- **El ensayo imita la cita viva**: reservar encima de la cita del contexto da `ya_tiene_cita`, y esa cita se puede mover o cancelar en el ensayo.
+
 ### Nuevo
 
 - **El texto del anuncio entra al prompt** (vocerocrm-cloud, VikStore 1-dic-2026). Además del titular, Nea lee `adOrigen.body`: si el lead escribe algo genérico («Precios», «info»), entiende que pregunta por lo del anuncio y no lista el catálogo entero. Aplanado a una línea y acotado a 600 caracteres. Sin `body`, igual que antes.
