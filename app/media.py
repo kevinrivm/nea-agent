@@ -27,6 +27,7 @@ MAX_MEDIA_BYTES = 16 * 1024 * 1024  # límite de adjuntos de la Cloud API
 MAX_IMAGE_BYTES = 6 * 1024 * 1024  # tope razonable para visión
 PDF_MAX_PAGES = 10
 PDF_MAX_CHARS = 8000
+IMAGE_TEXT_MAX_CHARS = 3000  # lo leído de una imagen, en el historial
 
 _AUDIO_EXT = {
     "audio/ogg": "ogg",
@@ -99,10 +100,21 @@ async def _image(ctx: AppContext, msg: InboundMessage) -> MediaPart:
         )
     mime_clean = (mime or msg.media_mime or "image/jpeg").split(";")[0].strip()
     uri = f"data:{mime_clean};base64,{base64.b64encode(data).decode()}"
-    return MediaPart(
-        text=f"[El lead mandó una imagen — la tienes adjunta, puedes verla.{caption}]",
-        image_data_uri=uri,
-    )
+    # La imagen va adjunta SOLO en este turno; el historial guarda texto. Lo
+    # que se lee en ella queda escrito aquí para los turnos que siguen.
+    try:
+        lectura = (await ctx.llm.leer_imagen(uri)).strip()
+    except Exception as exc:  # LlmExhausted u otro: se sigue solo con la vista
+        logger.warning("imagen %s: no se pudo leer su texto (%s)", msg.media_id, exc)
+        lectura = ""
+    if lectura:
+        texto = (
+            "[El lead mandó una imagen. Lo que se lee y se ve en ella:\n"
+            f"{lectura[:IMAGE_TEXT_MAX_CHARS]}{caption}]"
+        )
+    else:
+        texto = f"[El lead mandó una imagen — en este mensaje la tienes adjunta, puedes verla.{caption}]"
+    return MediaPart(text=texto, image_data_uri=uri)
 
 
 _pdf_slots = asyncio.Semaphore(2)

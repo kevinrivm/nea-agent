@@ -37,6 +37,9 @@ class FakeLLM:
         self.raise_exc: Exception | None = None
         self.transcriptions: list[dict[str, Any]] = []
         self.transcript_text = "hola, tengo una clínica y se me llena el WhatsApp"
+        self.lecturas_de_imagen: list[str] = []
+        self.lectura_de_imagen = "Texto: Paquete Oro / $1,250 MXN\nMuestra: un volante con precios."
+        self.lectura_falla = False
 
     async def complete(
         self,
@@ -57,6 +60,12 @@ class FakeLLM:
             {"bytes": len(data), "mime": mime, "filename": filename}
         )
         return self.transcript_text
+
+    async def leer_imagen(self, data_uri: str) -> str:
+        self.lecturas_de_imagen.append(data_uri)
+        if self.lectura_falla:
+            raise RuntimeError("el modelo que lee no contestó")
+        return self.lectura_de_imagen
 
 
 def make_settings(**overrides: Any) -> Settings:

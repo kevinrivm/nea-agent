@@ -51,6 +51,8 @@ class Llm(Protocol):
         self, data: bytes, mime: str, filename: str = "audio.ogg"
     ) -> str: ...
 
+    async def leer_imagen(self, data_uri: str) -> str: ...
+
 
 # Los proveedores compatibles piden el formato aparte del binario. WhatsApp
 # manda notas de voz en OGG/Opus; el resto se deduce del mime y, si no se
@@ -74,6 +76,18 @@ _FORMATOS = {
 def _formato_de_audio(mime: str) -> str:
     return _FORMATOS.get((mime or "").split(";")[0].strip().lower(), "ogg")
 
+
+# Lo que se le pide al modelo que lee una imagen del lead. Primero la letra,
+# literal: es lo que se pierde (precios, folios, fechas, nombres, montos).
+INSTRUCCION_LEER_IMAGEN = (
+    "Un cliente mandó esta imagen por WhatsApp a un negocio. Contesta en"
+    " español con exactamente dos líneas:\n"
+    "Texto: todo el texto que se lea en la imagen, literal y completo"
+    " (precios, montos, fechas, nombres, números, direcciones, folios),"
+    " separando renglones con ' / '. Si no hay texto, escribe (ninguno).\n"
+    "Muestra: en una o dos frases, qué se ve.\n"
+    "No le contestes al cliente, no opines y no inventes lo que no se lea."
+)
 
 # Segundos por intento, el default de LLM_TIMEOUT_SECONDS (ver config.py).
 DEFAULT_TIMEOUT = 45.0
@@ -222,6 +236,58 @@ class OpenAiLlm:
                 logger.warning(
                     "transcribe(chat) con %s: fallo en intento %d: %s",
                     self._transcribe_model,
+                    attempt + 1,
+                    exc,
+                )
+            if attempt == 0:
+                await asyncio.sleep(1.0)
+        raise LlmExhausted(str(last_error))
+
+    def _modelo_que_lee(self) -> str:
+        """El modelo que lee una imagen: el que oye si hay uno, si no el que conversa.
+
+        En cloud el que oye es un Gemini, que también ve y lee texto mejor que
+        el que conversa. `whisper-1` solo oye: con él se lee con el de siempre.
+        """
+        t = self._transcribe_model
+        if t and t != "whisper-1":
+            return t
+        return self._model
+
+    async def leer_imagen(self, data_uri: str) -> str:
+        """Imagen → el texto que trae, literal, y qué muestra. Vacío o fallo → LlmExhausted.
+
+        El turno ve la imagen solo una vez: el historial guarda texto. Sin
+        esto, desde el mensaje siguiente Nea ya no sabía qué decía la imagen
+        (un precio, un comprobante, una captura del catálogo) y además el
+        modelo que conversa a veces se salta la letra chica aunque la vea.
+        """
+        modelo = self._modelo_que_lee()
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                resp = await self._client.chat.completions.create(
+                    model=modelo,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": INSTRUCCION_LEER_IMAGEN},
+                                {"type": "image_url", "image_url": {"url": data_uri}},
+                            ],
+                        }
+                    ],
+                )
+                text = (resp.choices[0].message.content or "").strip()
+                if text:
+                    return text
+                last_error = ValueError("lectura vacía")
+                logger.warning("leer_imagen: vacío, intento %d", attempt + 1)
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    "leer_imagen con %s: fallo en intento %d: %s",
+                    modelo,
                     attempt + 1,
                     exc,
                 )
@@ -441,3 +507,6 @@ class LlmPorElCrm:
         self, data: bytes, mime: str, filename: str = "audio.ogg"
     ) -> str:
         return await (await self.cliente()).transcribe(data, mime, filename)
+
+    async def leer_imagen(self, data_uri: str) -> str:
+        return await (await self.cliente()).leer_imagen(data_uri)
