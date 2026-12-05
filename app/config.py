@@ -187,6 +187,10 @@ class Settings(BaseSettings):
     # de pruebas en vivo había que cerrarle la puerta a los leads reales.
     tester_wa_ids: str = ""  # CSV; vacía = responde a todos (Constitución V)
     followup_hours: float = 4.0
+    # Horario en que el seguimiento PUEDE salir, en la zona del negocio
+    # ("09:00-20:00"). Vacío = como siempre: a las FOLLOWUP_HOURS en punto,
+    # aunque caiga de madrugada. Ver app/horario.py.
+    followup_horario: str = ""
     # Candado de cierre (app/stall.py): cuándo Nea se despide de una
     # conversación que no va a ningún lado y cuánto calla después. Los
     # valores por defecto son los de siempre; 0 apaga ese disparador.
