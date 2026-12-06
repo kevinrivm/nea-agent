@@ -18,10 +18,7 @@ reintento no la deje cerrada.
 """
 from __future__ import annotations
 
-import logging
 from datetime import datetime, time, timedelta, timezone, tzinfo
-
-logger = logging.getLogger("nea.horario")
 
 VENTANA_WHATSAPP = timedelta(hours=24)
 MARGEN_VENTANA = timedelta(minutes=30)
@@ -29,7 +26,12 @@ SEPARACION_MINIMA = timedelta(hours=1)
 
 
 def leer_horario(texto: str | None) -> tuple[time, time] | None:
-    """"09:00-20:00" → (09:00, 20:00). Vacío o mal escrito → None (sin horario)."""
+    """"09:00-20:00" → (09:00, 20:00). Vacío → None (sin horario).
+
+    Mal escrito → ValueError con el porqué. Se llama una sola vez, al leer la
+    configuración (app/config.py): un horario mal puesto no deja arrancar a
+    Nea, en vez de ignorarse en silencio turno tras turno.
+    """
     texto = (texto or "").strip()
     if not texto:
         return None
@@ -38,13 +40,16 @@ def leer_horario(texto: str | None) -> tuple[time, time] | None:
         inicio = datetime.strptime(desde, "%H:%M").time()
         fin = datetime.strptime(hasta, "%H:%M").time()
     except ValueError:
-        logger.warning("FOLLOWUP_HORARIO inválido %r — se ignora", texto)
-        return None
+        raise ValueError(
+            f"FOLLOWUP_HORARIO={texto!r} no se entiende: escríbelo como "
+            "HH:MM-HH:MM en la zona del negocio (p. ej. 09:00-20:00), "
+            "o déjalo vacío para no usar horario"
+        ) from None
     if inicio >= fin:
-        logger.warning(
-            "FOLLOWUP_HORARIO %r: el inicio debe ser antes del fin — se ignora", texto
+        raise ValueError(
+            f"FOLLOWUP_HORARIO={texto!r}: el inicio debe ser antes del fin "
+            "(un horario que cruza la medianoche no se admite)"
         )
-        return None
     return inicio, fin
 
 

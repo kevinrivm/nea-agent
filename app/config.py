@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import re
 
-from pydantic import AliasChoices, Field
+from datetime import time
+
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.horario import leer_horario
 
 
 def canonical_identity(wa_id: str) -> str:
@@ -189,7 +193,8 @@ class Settings(BaseSettings):
     followup_hours: float = 4.0
     # Horario en que el seguimiento PUEDE salir, en la zona del negocio
     # ("09:00-20:00"). Vacío = como siempre: a las FOLLOWUP_HOURS en punto,
-    # aunque caiga de madrugada. Ver app/horario.py.
+    # aunque caiga de madrugada. Ver app/horario.py. Se revisa al arrancar:
+    # mal escrito, Nea no arranca y dice por qué.
     followup_horario: str = ""
     # Candado de cierre (app/stall.py): cuándo Nea se despide de una
     # conversación que no va a ningún lado y cuánto calla después. Los
@@ -248,6 +253,17 @@ class Settings(BaseSettings):
     # Desarrollo: loguear el JSON crudo de mensajes no-texto entrantes para
     # capturar los formatos reales de Meta (spec 002). Apagar al terminar.
     capture_payloads: bool = False
+
+    @field_validator("followup_horario")
+    @classmethod
+    def _horario_bien_escrito(cls, valor: str) -> str:
+        leer_horario(valor)  # ValueError con el porqué si está mal escrito
+        return valor.strip()
+
+    @property
+    def horario_de_seguimiento(self) -> tuple[time, time] | None:
+        """FOLLOWUP_HORARIO ya leído; None = sin horario."""
+        return leer_horario(self.followup_horario)
 
     @property
     def modelo_de_transcripcion(self) -> str:
