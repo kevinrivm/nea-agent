@@ -23,6 +23,7 @@ from app.cierres import todo_es_cierre
 from app.crm import CrmConflict, CrmError, CrmUnreachable
 from app.crm_brains import DESPACHO_SUPERADO
 from app.formato import a_whatsapp
+from app.horario import hora_del_seguimiento, leer_horario
 from app.hostility import ALERT as HOSTILITY_ALERT, hostile_streak
 from app.candados import (
     MANIPULACION_ALERT,
@@ -749,8 +750,14 @@ async def _responder(
         if runtime.proposed:
             updates["phase"] = "agendando"
         if sent and not conv.followup_sent and not settings.cloud_mode and not prueba:
-            updates["followup_due_at"] = utcnow() + timedelta(
-                hours=settings.followup_hours
+            # Con FOLLOWUP_HORARIO la hora se acomoda para no salir de
+            # madrugada (app/horario.py); sin él, la de siempre.
+            ahora = utcnow()
+            updates["followup_due_at"] = hora_del_seguimiento(
+                objetivo=ahora + timedelta(hours=settings.followup_hours),
+                ahora=ahora,
+                horario=leer_horario(settings.followup_horario),
+                tz=tz,
             )
     await ctx.store.update_conversation(conv.id, **updates)
     if cerrar_sin_rumbo:
