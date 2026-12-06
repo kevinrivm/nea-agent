@@ -342,8 +342,19 @@ async def ensayar(ctx: AppContext, payload: dict[str, Any]) -> dict[str, Any]:
     llm = registro.llm_de_ensayo(org_id, slug, config_ia, ctx.settings, ficha)
 
     store = MemoryStore()
+    historial = payload.get("history") or []
+    settings = ctx.settings
+    if historial:
+        # «Generar respuesta con IA» ensaya sobre una conversación REAL, casi
+        # siempre larga y atendida por una persona: con la ventana de siempre
+        # (HISTORY_WINDOW, 10) el modelo solo veía los últimos mensajes y
+        # contestaba como si la conversación empezara ahí. Ve todo lo que el
+        # CRM mandó, más los turnos del propio ensayo.
+        ventana = len(historial) + 2 * len(payload["turns"]) + 2
+        settings = settings.model_copy(update={"history_window": max(settings.history_window, ventana)})
     ctx_ensayo = replace(
         ctx,
+        settings=settings,
         store=store,
         crm=crm,
         llm=llm,
@@ -358,13 +369,18 @@ async def ensayar(ctx: AppContext, payload: dict[str, Any]) -> dict[str, Any]:
     # El historial que ya traía la ventana de chat entra a la memoria del
     # ensayo, no a la de Nea: así el turno nuevo lo lee como cualquier otro.
     conv = await store.get_or_create_conversation(identity, org_id, slug)
-    historial = payload.get("history") or []
     for m in historial:
         await store.add_message(conv.id, "user" if m["role"] == "customer" else "assistant", _texto(m["text"]) or "")
+    ultimo = await store.recent_messages(conv.id, 1)
     await store.update_conversation(
         conv.id,
         crm_conversation_id=conversation_id,
         greeted=any(m["role"] == "agent" for m in historial),
+        # El candado de cierre cuenta los mensajes del lead «sin avance». Ese
+        # historial ya lo atendió alguien (casi siempre una persona tras un
+        # handoff): contarlo hacía que en cualquier conversación larga el
+        # borrador saliera como UNA línea de despedida. Cuenta desde el ensayo.
+        stall_since_message_id=ultimo[-1].id if ultimo else 0,
     )
 
     resultado: list[dict[str, Any]] = []

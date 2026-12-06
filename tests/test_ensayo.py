@@ -202,3 +202,31 @@ async def test_el_crm_de_ensayo_no_sabe_escribir_lo_que_no_conoce():
         await crm.post_lo_que_sea("cv")
     await crm.send_message("cv", "hola")
     assert crm.eventos == [{"type": "message", "text": "hola"}]
+
+
+@pytest.mark.asyncio
+async def test_el_borrador_ve_toda_la_conversacion_y_no_se_despide():
+    """«Generar respuesta con IA» tras un handoff: conversación larga atendida
+    por una persona. El modelo tiene que ver TODO lo que mandó el CRM (no solo
+    los últimos HISTORY_WINDOW mensajes) y el candado de cierre no cuenta ese
+    historial: antes, con 14+ mensajes del lead, el borrador salía como una
+    línea de despedida."""
+    ctx = _ctx()
+    historial = []
+    for i in range(18):
+        historial.append({"role": "customer", "text": f"pregunta {i} sobre el paquete de bodas"})
+        historial.append({"role": "agent", "text": f"respuesta {i} de la persona del equipo"})
+    with respx.mock(assert_all_mocked=True) as crm:
+        modelo = crm.post(f"{CRM}/api/brains/llm/chat/completions").mock(
+            return_value=_completion("Claro, el paquete incluye todo lo que platicamos.")
+        )
+        resp = await _post(ctx, _payload(["¿y entonces cuánto sería en total?"], history=historial))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["turns"][0]["replies"] == ["Claro, el paquete incluye todo lo que platicamos."]
+    mensajes = json.loads(modelo.calls[0].request.content)["messages"]
+    contenidos = [str(m["content"]) for m in mensajes]
+    assert any("pregunta 0 sobre el paquete" in c for c in contenidos)
+    assert contenidos[-1].endswith("¿y entonces cuánto sería en total?") or any(
+        "¿y entonces cuánto sería en total?" in c for c in contenidos
+    )
+    assert not any("esta conversación ya no avanza" in c for c in contenidos)
