@@ -5,8 +5,11 @@ import asyncio
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app.horario import hora_del_seguimiento, leer_horario
 import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.horario import hora_del_seguimiento, leer_horario
 
 from app.main import create_app
 from tests.conftest import despachar, make_ctx, make_settings, mock_crm_basics
@@ -31,12 +34,42 @@ def test_leer_horario_valido():
     assert leer_horario(" 9:30 - 19:45 ") == (time(9, 30), time(19, 45))
 
 
-def test_leer_horario_vacio_o_invalido_es_sin_horario():
+def test_leer_horario_vacio_es_sin_horario():
     assert leer_horario("") is None
+    assert leer_horario("   ") is None
     assert leer_horario(None) is None
-    assert leer_horario("nueve a ocho") is None
-    assert leer_horario("20:00-09:00") is None  # el inicio debe ir antes del fin
-    assert leer_horario("09:00-09:00") is None
+
+
+@pytest.mark.parametrize(
+    "texto",
+    ["nueve a ocho", "09:00", "25:00-26:00", "20:00-09:00", "09:00-09:00"],
+)
+def test_leer_horario_mal_escrito_avisa(texto):
+    with pytest.raises(ValueError, match="FOLLOWUP_HORARIO"):
+        leer_horario(texto)
+
+
+# --- se revisa una sola vez, al leer la configuración --------------------------
+
+
+def test_config_rechaza_un_horario_mal_escrito():
+    # Nea no arranca con un horario que no entiende, en vez de ignorarlo en
+    # silencio y dejar un aviso en el log en cada respuesta.
+    with pytest.raises(ValidationError, match="HH:MM-HH:MM"):
+        make_settings(followup_horario="9 a 8")
+    with pytest.raises(ValidationError, match="inicio debe ser antes del fin"):
+        make_settings(followup_horario="20:00-09:00")
+
+
+def test_config_lee_el_horario():
+    settings = make_settings(followup_horario=" 09:00-20:00 ")
+    assert settings.followup_horario == "09:00-20:00"
+    assert settings.horario_de_seguimiento == (time(9, 0), time(20, 0))
+
+
+def test_config_sin_horario():
+    assert make_settings().horario_de_seguimiento is None
+    assert make_settings(followup_horario="").horario_de_seguimiento is None
 
 
 # --- hora_del_seguimiento ----------------------------------------------------
