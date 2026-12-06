@@ -392,6 +392,19 @@ NOTA_ANUNCIO_ILEGIBLE = (
     " salúdalo por el anuncio y pregúntale qué quiere saber de eso.]"
 )
 
+# vocerocrm-cloud: Meta 131060. Un contacto nuevo escribe a un número en
+# coexistencia y a la Cloud API solo le llega el aviso, sin texto (VikStore,
+# 5-dic: 20 de 21 eran el primer mensaje). El CRM lo despacha con tipo
+# `unavailable`. El cliente sí escribió algo normal: pedirle «mándalo como
+# texto» lo culpa de un fallo de WhatsApp.
+NOTA_MENSAJE_NO_DISPONIBLE = (
+    "[El lead acaba de escribir, pero WhatsApp no dejó ver su mensaje (es un"
+    " fallo de WhatsApp, no del lead). Si es el inicio de la conversación,"
+    " salúdalo con calidez y pregúntale en qué le puedes ayudar, sin decirle"
+    " que no pudiste leerlo y sin adivinar qué preguntó. Si ya venían"
+    " hablando, pídele con naturalidad que te repita eso último.]"
+)
+
 ESCRIBIENDO_CADA_S = 20.0
 # Tope del latido: el turno más largo que la cola deja correr (4 min).
 ESCRIBIENDO_TOPE_S = 240.0
@@ -463,8 +476,11 @@ async def _responder(
             continue
         if m.type in ("text", "button", "interactive"):
             continue  # texto vacío raro: nada que procesar
-        if m.type == "unsupported" and (context or {}).get("adOrigen"):
+        if m.type in ("unsupported", "unavailable") and (context or {}).get("adOrigen"):
             parts.append(NOTA_ANUNCIO_ILEGIBLE)
+            continue
+        if m.type == "unavailable":
+            parts.append(NOTA_MENSAJE_NO_DISPONIBLE)
             continue
         part = await media.describe_item(ctx, m)
         if part.text:

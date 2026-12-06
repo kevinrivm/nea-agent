@@ -89,3 +89,28 @@ async def test_un_no_soportado_sin_anuncio_sigue_siendo_honesto(respx_mock):
     assert "no puedes ver (tipo: unsupported)" in usuario
     assert "tocando un anuncio" not in usuario
     await ctx.crm.aclose()
+
+
+# Meta 131060 (VikStore, 5-dic-2026): el CRM despacha como `unavailable` el
+# primer mensaje que WhatsApp no deja ver en coexistencia.
+async def test_un_no_disponible_saluda_sin_culpar_al_lead(respx_mock):
+    ctx = make_ctx()
+    mock_crm_basics(respx_mock)
+    async with _cliente(ctx) as client:
+        await despachar(client, ctx, esperar=True, msg_type="unavailable")
+    usuario = _usuario(ctx)
+    assert "WhatsApp no dejó ver su mensaje" in usuario
+    assert "pregúntale en qué le puedes ayudar" in usuario
+    assert "no puedes ver (tipo:" not in usuario
+    await ctx.crm.aclose()
+
+
+async def test_un_no_disponible_desde_anuncio_usa_la_nota_del_anuncio(respx_mock):
+    ctx = make_ctx()
+    mock_crm_basics(respx_mock, ad_headline="Boquilla", ad_body=BODY)
+    async with _cliente(ctx) as client:
+        await despachar(client, ctx, esperar=True, msg_type="unavailable")
+    usuario = _usuario(ctx)
+    assert "tocando un anuncio" in usuario
+    assert "WhatsApp no dejó ver su mensaje (es un fallo" not in usuario
+    await ctx.crm.aclose()
