@@ -386,10 +386,17 @@ async def run_turn(
 # quien toca un anuncio (VikStore, 1-dic). No es que el lead mandara algo raro:
 # es Meta. Pedirle «mándalo como texto» suena a error; lo natural es saludarlo
 # por el anuncio, que sí sabemos cuál es.
+# Lo que WhatsApp entrega sin dejar ver qué escribió el lead.
+ILEGIBLES = ("unavailable", "unsupported")
+
 NOTA_ANUNCIO_ILEGIBLE = (
     "[El lead acaba de escribir tocando un anuncio, pero WhatsApp no dejó ver"
-    " su mensaje. No le digas que no lo pudiste leer ni le pidas que lo repita:"
-    " salúdalo por el anuncio y pregúntale qué quiere saber de eso.]"
+    " su mensaje. PRIMERO revisa las instrucciones del negocio: si dicen qué"
+    " hacer cuando no se puede leer un mensaje (por ejemplo, no contestar y"
+    " pasar a una persona), haz exactamente eso: usa la herramienta handoff y"
+    " no le escribas nada al lead, ni un saludo ni un emoji. Si no dicen nada:"
+    " no le digas que no lo pudiste leer ni le pidas que lo repita; salúdalo"
+    " por el anuncio y pregúntale qué quiere saber de eso.]"
 )
 
 # vocerocrm-cloud: Meta 131060. Un contacto nuevo escribe a un número en
@@ -399,10 +406,14 @@ NOTA_ANUNCIO_ILEGIBLE = (
 # texto» lo culpa de un fallo de WhatsApp.
 NOTA_MENSAJE_NO_DISPONIBLE = (
     "[El lead acaba de escribir, pero WhatsApp no dejó ver su mensaje (es un"
-    " fallo de WhatsApp, no del lead). Si es el inicio de la conversación,"
-    " salúdalo con calidez y pregúntale en qué le puedes ayudar, sin decirle"
-    " que no pudiste leerlo y sin adivinar qué preguntó. Si ya venían"
-    " hablando, pídele con naturalidad que te repita eso último.]"
+    " fallo de WhatsApp, no del lead). PRIMERO revisa las instrucciones del"
+    " negocio: si dicen qué hacer cuando no se puede leer un mensaje (por"
+    " ejemplo, no contestar y pasar a una persona), haz exactamente eso: usa"
+    " la herramienta handoff y no le escribas nada al lead, ni un saludo ni un"
+    " emoji. Si no dicen nada: si es el inicio de la conversación, salúdalo con"
+    " calidez y pregúntale en qué le puedes ayudar, sin decirle que no pudiste"
+    " leerlo y sin adivinar qué preguntó; si ya venían hablando, pídele con"
+    " naturalidad que te repita eso último.]"
 )
 
 ESCRIBIENDO_CADA_S = 20.0
@@ -632,6 +643,23 @@ async def _responder(
     )
     # Lo que el modelo tenía a la vista ANTES de escribir: la respuesta que se
     # rechace no puede volverse «conocida» para la segunda pasada.
+    # VikStore 07-dic: «si no se puede leer el mensaje, no contestes y pasa
+    # a una persona». Cuando el modelo traspasa ante un mensaje que WhatsApp
+    # no dejó ver, lo que escriba es relleno o, peor, una nota para sí mismo
+    # («Handoff ejecutado según la regla…»): no sale nada. Y si no escribió
+    # ni traspasó, la conversación pasa a una persona sin acuse.
+    if inbound and all(m.type in ILEGIBLES for m in inbound):
+        if runtime.handoff_reason is not None:
+            final_text = ""
+        elif not (final_text or "").strip():
+            runtime.handoff_reason = "sin_respuesta"
+        puede_callar = puede_callar or runtime.handoff_reason is not None
+    # Con la misma regla, el modelo traspasaba y además mandaba «😊» de
+    # despedida (también ante un audio).
+    # Un mensaje sin una sola palabra no le sirve al lead: si el turno puede
+    # callar, calla.
+    if puede_callar and _sin_palabras(final_text):
+        final_text = ""
     conocido = _lo_que_vio(messages)
     visto_hasta = len(messages)
     motivo = _motivo_para_corregir(final_text, previos, puede_callar) or _motivo_candado(
@@ -652,6 +680,8 @@ async def _responder(
         # Lo que el modelo hizo en la segunda pasada también cuenta: si ahí
         # traspasó o reservó, el turno ya dejó rastro.
         puede_callar = puede_callar or runtime.handoff_reason is not None or runtime.booked or runtime.routed_out
+        if puede_callar and _sin_palabras(final_text):
+            final_text = ""
         segundo = _motivo_para_corregir(final_text, previos, puede_callar)
         if segundo is None and final_text:
             # Un enlace que sigue sin estar en su información se quita; el
@@ -979,6 +1009,11 @@ def _correccion(texto: str | None, motivo: str) -> str:
     return CORRIGE_SILENCIO.format(motivo=motivo)
 
 
+def _sin_palabras(texto: str | None) -> bool:
+    """True si el texto no trae ni una letra ni un número (solo emojis o signos)."""
+    return bool(texto and texto.strip()) and not any(c.isalnum() for c in texto)
+
+
 def _motivo_para_corregir(
     texto: str | None, previos: list[str], puede_callar: bool
 ) -> str | None:
@@ -994,6 +1029,9 @@ def _motivo_para_corregir(
         if texto is None:
             return "se acabaron las rondas de herramientas sin texto"
         return "la respuesta salió vacía"
+    if _sin_palabras(texto):
+        # Solo emojis o signos («😊», «👍🏼», «…»): el lead no recibe respuesta.
+        return None if puede_callar else "era solo un emoji, sin ninguna palabra"
     return _respuesta_invalida(texto, previos)
 
 
