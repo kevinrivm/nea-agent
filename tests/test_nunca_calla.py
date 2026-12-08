@@ -221,3 +221,86 @@ def test_cierres_por_tipo_y_tras_una_pregunta():
     assert todo_es_cierre([("text", "ok"), ("text", "gracias")])
     assert not todo_es_cierre([("text", "ok")], "¿Te agendo el jueves?")
     assert not todo_es_cierre([])
+
+
+# VikStore 07-dic: la regla del negocio decía «no contestes, pasa a una
+# persona»; el modelo traspasaba bien y además mandaba «😊» de despedida.
+_PASA = ToolCall(id="h", name="handoff", arguments={"reason": "mensaje no legible"})
+
+
+async def test_al_traspasar_un_emoji_suelto_no_sale(monkeypatch):
+    ctx = _ctx(monkeypatch)
+    ctx.llm.replies = [LlmReply(content=None, tool_calls=[_PASA]), LlmReply(content="😊")]
+    await _procesar(ctx, _despacho("d1", ("m1", "Buen día que precio tiene")), durable=True)
+
+    assert _enviados(ctx) == []
+    ctx.crm.post_handoff.assert_awaited_once_with(CONV, "mensaje no legible")
+    assert len(ctx.llm.calls) == 2  # sin corrección: callar al traspasar está bien
+
+
+async def test_al_traspasar_una_despedida_con_palabras_si_sale(monkeypatch):
+    ctx = _ctx(monkeypatch)
+    ctx.llm.replies = [
+        LlmReply(content=None, tool_calls=[_PASA]),
+        LlmReply(content="Te paso con alguien del equipo 😊"),
+    ]
+    await _procesar(ctx, _despacho("d1", ("m1", "hola")), durable=True)
+
+    assert _enviados(ctx) == ["Te paso con alguien del equipo 😊"]
+    ctx.crm.post_handoff.assert_awaited_once()
+
+
+async def test_sin_traspaso_un_emoji_suelto_se_corrige(monkeypatch):
+    ctx = _ctx(monkeypatch)
+    ctx.llm.replies = [LlmReply(content="😊"), LlmReply(content="La boquilla sale ₲150.000.")]
+    await _procesar(ctx, _despacho("d1", ("m1", "¿cuánto sale la boquilla?")), durable=True)
+
+    assert _enviados(ctx) == ["La boquilla sale ₲150.000."]
+    assert "solo un emoji" in _sistema_ultimo(ctx)
+
+
+def test_que_cuenta_como_sin_palabras():
+    assert turn._sin_palabras("😊")
+    assert turn._sin_palabras(" 👍🏼🙏 ")
+    assert turn._sin_palabras("…!")
+    assert not turn._sin_palabras("ok 👍")
+    assert not turn._sin_palabras("¡Va!")
+    assert not turn._sin_palabras("")
+    assert not turn._sin_palabras(None)
+
+
+def _ilegible(dispatch_id: str, tipo: str = "unavailable") -> dict:
+    d = _despacho(dispatch_id, ("m1", ""))
+    d["messages"] = [{"id": "m1", "type": tipo, "text": None}]
+    return d
+
+
+async def test_ilegible_y_traspaso_no_sale_ni_la_nota_del_modelo(monkeypatch):
+    ctx = _ctx(monkeypatch)
+    ctx.llm.replies = [
+        LlmReply(content=None, tool_calls=[_PASA]),
+        LlmReply(content="Handoff ejecutado según la regla del negocio."),
+    ]
+    await _procesar(ctx, _ilegible("d1"), durable=True)
+
+    assert _enviados(ctx) == []
+    ctx.crm.post_handoff.assert_awaited_once_with(CONV, "mensaje no legible")
+
+
+async def test_ilegible_sin_texto_ni_traspaso_pasa_a_una_persona_sin_acuse(monkeypatch):
+    ctx = _ctx(monkeypatch)
+    ctx.llm.replies = [LlmReply(content="")]
+    await _procesar(ctx, _ilegible("d1"), durable=True)
+
+    assert _enviados(ctx) == []
+    assert len(ctx.llm.calls) == 1
+    ctx.crm.post_handoff.assert_awaited_once_with(CONV, "sin_respuesta")
+
+
+async def test_ilegible_sin_regla_el_saludo_sale(monkeypatch):
+    ctx = _ctx(monkeypatch)
+    ctx.llm.replies = [LlmReply(content="¡Hola! ¿En qué te puedo ayudar?")]
+    await _procesar(ctx, _ilegible("d1"), durable=True)
+
+    assert _enviados(ctx) == ["¡Hola! ¿En qué te puedo ayudar?"]
+    ctx.crm.post_handoff.assert_not_awaited()

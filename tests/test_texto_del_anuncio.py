@@ -75,7 +75,8 @@ async def test_un_no_soportado_desde_anuncio_saluda_sin_pedir_que_repita(respx_m
         await despachar(client, ctx, esperar=True, msg_type="unsupported")
     usuario = _usuario(ctx)
     assert "tocando un anuncio" in usuario
-    assert "No le digas que no lo pudiste leer" in usuario
+    assert "no le digas que no lo pudiste leer" in usuario
+    assert "PRIMERO revisa las instrucciones del negocio" in usuario
     assert "mándalo como texto" not in usuario.lower()
     await ctx.crm.aclose()
 
