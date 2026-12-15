@@ -28,6 +28,7 @@ from app.candados import (
     MANIPULACION_ALERT,
     afirma_agendado,
     afirma_documento_enviado,
+    afirma_respuesta_enviada,
     enlaces_ajenos,
     intenta_manipular,
     promete_traspaso,
@@ -52,7 +53,9 @@ from app.tools import (
     profesionales_del_contexto,
     fuentes_del_contexto,
     con_enviar_documento,
+    con_enviar_respuesta_rapida,
     documentos_del_contexto,
+    respuestas_del_contexto,
     con_consultar_fuente,
     solo_encendidas,
     tool_schemas,
@@ -609,6 +612,7 @@ async def _responder(
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
         documentos=documentos_del_contexto(context),
+        respuestas=respuestas_del_contexto(context),
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -695,6 +699,8 @@ async def _responder(
                 segundo = "volvió a dar por agendada una cita que no se agendó"
             elif _documento_no_enviado(final_text, runtime):
                 segundo = "volvió a decir que mandó un documento que no mandó"
+            elif _respuesta_no_enviada(final_text, runtime):
+                segundo = "volvió a decir que mandó los datos de una respuesta rápida que no salió"
         if segundo is not None:
             logger.error(
                 "turno %s: tampoco la segunda sirve (%s) — acuse y traspaso a una persona",
@@ -980,6 +986,14 @@ def _motivo_candado(texto: str | None, runtime: Any, conocido: str) -> str | Non
             "enviar_documento AHORA y después escribe; si no, contesta sin decir "
             "que le mandaste un archivo"
         )
+    if _respuesta_no_enviada(texto, runtime):
+        return (
+            "decía que le mandaste los datos, pero no salió ninguna respuesta rápida "
+            "y no le llegó nada. Si una respuesta rápida cubre lo que pide, llama "
+            "enviar_respuesta_rapida AHORA y después escribe; si no salió, no digas "
+            "que se los mandaste: contesta con texto o pasa a una persona si "
+            "necesita esos datos"
+        )
     ajenos = enlaces_ajenos(texto, conocido)
     if ajenos:
         return (
@@ -999,7 +1013,28 @@ def _documento_no_enviado(texto: str | None, runtime: Any) -> bool:
         return False
     if getattr(runtime, "documentos_enviados", None):
         return False
-    return afirma_documento_enviado(texto)
+    # Si salió una respuesta rápida (259), «te lo mandé» o «las formas de pago»
+    # pueden ser ella: solo cuenta la frase que nombra un archivo.
+    return afirma_documento_enviado(
+        texto, solo_archivos=bool(getattr(runtime, "respuestas_enviadas", None))
+    )
+
+
+def _respuesta_no_enviada(texto: str | None, runtime: Any) -> bool:
+    """vocerocrm-cloud 259 — dice que mandó los datos y en este turno no salió la respuesta rápida.
+
+    Solo aplica si el negocio tiene respuestas rápidas para el agente: sin
+    ellas una frase así es de otro tema.
+    """
+    if not getattr(runtime, "respuestas", None):
+        return False
+    if getattr(runtime, "respuestas_enviadas", None):
+        return False
+    # Si salió un documento, «te lo mandé» puede ser él: solo cuenta la frase
+    # que nombra los datos.
+    return afirma_respuesta_enviada(
+        texto, generico=not getattr(runtime, "documentos_enviados", None)
+    )
 
 
 def _correccion(texto: str | None, motivo: str) -> str:
@@ -1085,7 +1120,7 @@ async def _tool_loop(
     for _ in range(MAX_TOOL_ROUNDS):
         reply = await ctx.llm.complete(
             messages,
-            tools=con_enviar_documento(con_consultar_fuente(
+            tools=con_enviar_respuesta_rapida(con_enviar_documento(con_consultar_fuente(
                 solo_encendidas(
                     con_mover_etapa(
                         tool_schemas(
@@ -1098,7 +1133,7 @@ async def _tool_loop(
                     getattr(runtime, "_profile", None),
                 ),
                 getattr(runtime, "fuentes", []),
-            ), getattr(runtime, "documentos", [])),
+            ), getattr(runtime, "documentos", [])), getattr(runtime, "respuestas", [])),
         )
         if not reply.tool_calls:
             # Turno de puro texto. Vacío es "" (el modelo no escribió nada);
