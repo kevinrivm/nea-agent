@@ -18,7 +18,12 @@ from zoneinfo import ZoneInfo
 import json
 from app.profile import BusinessProfile
 from app.state import Conversation, OfferedSlot
-from app.tools import documentos_del_contexto, etapas_siguientes, fuentes_del_contexto
+from app.tools import (
+    documentos_del_contexto,
+    etapas_siguientes,
+    fuentes_del_contexto,
+    respuestas_del_contexto,
+)
 
 DEFAULT_TZ = ZoneInfo("America/Mexico_City")
 
@@ -343,6 +348,35 @@ def _lineas_documentos(context: dict | None) -> list[str]:
     ]
 
 
+def _lineas_respuestas_rapidas(context: dict | None) -> list[str]:
+    """vocerocrm-cloud 259 — las respuestas rápidas que el agente manda tal cual.
+
+    Sin `quickReplies` (sin la bandera, sin respuestas marcadas o un CRM de
+    antes) no se dice nada y el prompt queda idéntico. El texto de cada
+    respuesta no llega aquí: el modelo solo sabe su nombre y cuándo usarla.
+    """
+    respuestas = respuestas_del_contexto(context)
+    if not respuestas:
+        return []
+    nombres = ", ".join(
+        f"«{r['name']}»" + (f" ({r['whenToUse']})" if r["whenToUse"] else "")
+        for r in respuestas
+    )
+    return [
+        "- RESPUESTAS RÁPIDAS que puedes mandar tal cual con la herramienta "
+        f"enviar_respuesta_rapida: {nombres}. Cuando el momento coincide con una, "
+        "tu PRIMER paso es llamar enviar_respuesta_rapida, antes de escribirle "
+        "nada. Su contenido (por ejemplo los datos de la cuenta para pagar) lo "
+        "manda el CRM tal como lo guardó el negocio: tú NUNCA lo escribes, ni lo "
+        "repites, ni lo resumes. Así se sigue cumpliendo la regla de no escribir "
+        "datos bancarios ni de pago: no los escribes tú. Cuando la herramienta "
+        "devuelva ok, acompáñala si hace falta con una línea corta. Si en este "
+        "turno no la llamaste o no devolvió ok, no digas que mandaste los datos. "
+        "Si ya está en la conversación, no la vuelvas a mandar salvo que el "
+        "cliente la pida otra vez: entonces llama con reenviar=true."
+    ]
+
+
 def _lineas_profesionales(context: dict | None) -> list[str]:
     """vocero-cloud 233 — un número, varios profesionales.
 
@@ -565,6 +599,7 @@ def build_system_prompt(
 
     lines.extend(_lineas_fuentes(context))
     lines.extend(_lineas_documentos(context))
+    lines.extend(_lineas_respuestas_rapidas(context))
 
     contact = (context or {}).get("contact") or {}
     lead = (context or {}).get("lead") or {}

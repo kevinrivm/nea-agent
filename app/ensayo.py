@@ -158,6 +158,21 @@ class CrmDeEnsayo:
         self.eventos.append({"type": "document", "documentId": document_id, "name": nombre})
         return {"message": {"id": f"msg_ensayo_doc_{len(self.eventos)}", "status": "sent"}, "simulated": True}
 
+    async def enviar_respuesta_rapida(
+        self, conversation_id: str, quick_reply_id: str, reenviar: bool = False
+    ) -> dict[str, Any]:
+        """vocerocrm-cloud 259: en el ensayo no sale ninguna respuesta rápida."""
+        nombre = next(
+            (
+                r.get("name")
+                for r in (self._contexto.get("quickReplies") or [])
+                if isinstance(r, dict) and r.get("id") == quick_reply_id
+            ),
+            None,
+        )
+        self.eventos.append({"type": "quick_reply", "quickReplyId": quick_reply_id, "name": nombre})
+        return {"message": {"id": f"msg_ensayo_qr_{len(self.eventos)}", "status": "sent"}, "simulated": True}
+
     async def send_message(self, conversation_id: str, text: str, dispatch_id: str = "") -> dict[str, Any]:
         self._n += 1
         self.eventos.append({"type": "message", "text": text})

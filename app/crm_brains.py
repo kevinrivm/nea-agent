@@ -46,6 +46,11 @@ TIEMPO_DE_FUENTE = 5.0
 # vocerocrm-cloud 248 — Mandar un PDF sube el archivo a Meta antes de enviarlo:
 # más que una búsqueda, menos que dejar al cliente esperando sin fin.
 TIEMPO_DE_DOCUMENTO = 30.0
+# vocerocrm-cloud 259 — Una respuesta rápida con imagen también sube la imagen
+# a Meta antes de mandarla: mismo tope que un documento.
+TIEMPO_DE_RESPUESTA_RAPIDA = 30.0
+# La ruta del contrato §2.9, fijada en la prueba gemela de los dos repos.
+RUTA_RESPUESTA_RAPIDA = "/api/brains/respuestas-rapidas/enviar"
 
 # vocerocrm-cloud 237: el CRM sabe rechazar la respuesta de un turno que el
 # cliente dejó atrás (escribió otra vez mientras Nea pensaba). Lo anuncia en
@@ -204,6 +209,39 @@ class BrainsCrmClient(CrmClient):
             raise CrmConflict(_conflict_code(response) or f"http_{response.status_code}")
         if not response.is_success:
             raise CrmError(f"documento {document_id}: HTTP {response.status_code}")
+        return _payload(response)
+
+    async def enviar_respuesta_rapida(
+        self, conversation_id: str, quick_reply_id: str, reenviar: bool = False
+    ) -> dict[str, Any]:
+        """vocerocrm-cloud 259 — `POST /api/brains/respuestas-rapidas/enviar`.
+
+        El CRM manda la respuesta rápida tal cual la guardó el dueño (texto, o
+        imagen con el texto de pie). Con el `dispatchId` es idempotente: el
+        reintento del mismo turno devuelve el mismo mensaje. Un 404, 409 o 422
+        es una negativa con código (`ya_enviado`, `limite_por_despacho`,
+        `canal_sin_adjuntos`, `fuera_de_ventana`…) y viaja como `CrmConflict`;
+        lo demás (403 `test_expired`, 502 `envio_fallido`, red) es `CrmError`.
+        """
+        cuerpo: dict[str, Any] = {
+            "dispatchId": self.despacho_de(conversation_id),
+            "conversationId": conversation_id,
+            "quickReplyId": quick_reply_id,
+        }
+        if reenviar:
+            cuerpo["reenviar"] = True
+        if self.supports_superado:
+            cuerpo["dropIfSuperseded"] = True
+        response = await self._request(
+            "POST",
+            RUTA_RESPUESTA_RAPIDA,
+            json=cuerpo,
+            timeout=TIEMPO_DE_RESPUESTA_RAPIDA,
+        )
+        if response.status_code in (404, 409, 422):
+            raise CrmConflict(_conflict_code(response) or f"http_{response.status_code}")
+        if not response.is_success:
+            raise CrmError(f"respuesta rápida {quick_reply_id}: HTTP {response.status_code}")
         return _payload(response)
 
     async def list_bookings(self, conversation_id: str) -> list[dict[str, Any]]:

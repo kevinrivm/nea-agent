@@ -419,6 +419,92 @@ def con_enviar_documento(
     return schemas + [schema_enviar_documento(documentos)] if documentos else schemas
 
 
+# vocerocrm-cloud 259 — Respuestas rápidas que manda el agente TAL CUAL. El
+# texto (y la imagen) los guardó el dueño y los manda el CRM: el modelo nunca
+# los ve ni los escribe. El CRM pone el tope de verdad (1 por despacho); este
+# evita gastar llamadas que va a rechazar.
+MAX_RESPUESTAS_POR_TURNO = 1
+
+
+def respuestas_del_contexto(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """`quickReplies` del contexto: `[{id, name, whenToUse, hasImage}]`.
+
+    El texto de la respuesta no viaja (contrato §2.9): si un CRM lo mandara
+    igual, aquí se descarta para que no llegue al prompt.
+    """
+    crudos = (context or {}).get("quickReplies")
+    if not isinstance(crudos, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for r in crudos:
+        if not isinstance(r, dict):
+            continue
+        id_, name = r.get("id"), r.get("name")
+        if not (isinstance(id_, str) and id_ and isinstance(name, str) and name.strip()):
+            continue
+        cuando = r.get("whenToUse")
+        out.append(
+            {
+                "id": id_,
+                "name": name.strip().lstrip("/"),
+                "whenToUse": cuando.strip() if isinstance(cuando, str) else "",
+                "hasImage": r.get("hasImage") is True,
+            }
+        )
+    return out
+
+
+def schema_enviar_respuesta_rapida(respuestas: list[dict[str, Any]]) -> dict[str, Any]:
+    lineas = []
+    for r in respuestas:
+        linea = f"- {r['id']}: {r['name']}"
+        if r["whenToUse"]:
+            linea += f" — {r['whenToUse']}"
+        if r["hasImage"]:
+            linea += " (con imagen)"
+        lineas.append(linea)
+    return {
+        "type": "function",
+        "function": {
+            "name": "enviar_respuesta_rapida",
+            "description": (
+                "Le manda al cliente una respuesta rápida que guardó el negocio "
+                "(por ejemplo los datos para pagar), TAL CUAL: el CRM manda su "
+                "texto y su imagen, tú nunca escribes su contenido ni lo "
+                "repites. Úsala cuando el momento coincide con «cuándo "
+                "enviarla». Llámala ANTES de escribir tu texto del turno: la "
+                "respuesta sale primero y tu texto después. Una por turno. "
+                "Respuestas:\n" + "\n".join(lineas)
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "respuesta": {
+                        "type": "string",
+                        "enum": [r["id"] for r in respuestas],
+                        "description": "El id de la respuesta rápida",
+                    },
+                    "reenviar": {
+                        "type": "boolean",
+                        "description": (
+                            "true solo si el cliente pide que se la mandes OTRA "
+                            "vez (no le llegó, la perdió)"
+                        ),
+                    },
+                },
+                "required": ["respuesta"],
+            },
+        },
+    }
+
+
+def con_enviar_respuesta_rapida(
+    schemas: list[dict[str, Any]], respuestas: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """El catálogo del turno más `enviar_respuesta_rapida` si el negocio tiene respuestas."""
+    return schemas + [schema_enviar_respuesta_rapida(respuestas)] if respuestas else schemas
+
+
 def _sin_acentos(texto: str) -> str:
     import unicodedata
 
@@ -704,8 +790,13 @@ class ToolRuntime:
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
+        respuestas: list[dict[str, Any]] | None = None,
     ) -> None:
         self._ctx = ctx
+        # vocerocrm-cloud 259 — qué respuestas rápidas puede mandar tal cual
+        # (`quickReplies` del contexto).
+        self.respuestas: list[dict[str, Any]] = list(respuestas or [])
+        self.respuestas_enviadas: list[str] = []
         # vocerocrm-cloud 248 — qué PDFs puede mandar (`documents` del contexto).
         self.documentos: list[dict[str, Any]] = list(documentos or [])
         self.documentos_enviados: list[str] = []
@@ -764,6 +855,8 @@ class ToolRuntime:
                 return await self._consultar_fuente(args)
             if name == "enviar_documento" and self.documentos:
                 return await self._enviar_documento(args)
+            if name == "enviar_respuesta_rapida" and self.respuestas:
+                return await self._enviar_respuesta_rapida(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -1494,6 +1587,78 @@ class ToolRuntime:
             "ok": True,
             "enviado": doc["name"],
             "nota": "ya le llegó el PDF; en tu mensaje preséntalo en una frase, sin enlaces",
+        }
+
+    async def _enviar_respuesta_rapida(self, args: dict[str, Any]) -> dict[str, Any]:
+        """vocerocrm-cloud 259 — `POST /api/brains/respuestas-rapidas/enviar`.
+
+        El CRM manda la respuesta tal cual la guardó el dueño (con imagen, la
+        imagen con el texto de pie) ANTES del texto del turno. El modelo nunca
+        ve su contenido: lo que vuelve solo le dice si puede decir que la
+        mandó. Si no salió, no puede.
+        """
+        resp = next((r for r in self.respuestas if r["id"] == args.get("respuesta")), None)
+        if resp is None:
+            return {
+                "ok": False,
+                "error": "respuesta_desconocida",
+                "respuestas": [r["id"] for r in self.respuestas],
+            }
+        if resp["id"] in self.respuestas_enviadas:
+            return {"ok": True, "nota": "ya la mandaste en este turno; no la repitas"}
+        if len(self.respuestas_enviadas) >= MAX_RESPUESTAS_POR_TURNO:
+            return {
+                "ok": False,
+                "error": "limite_de_respuestas",
+                "detalle": "ya mandaste una respuesta rápida en este turno; contesta con texto",
+            }
+        enviar = getattr(self._ctx.crm, "enviar_respuesta_rapida", None)
+        if enviar is None:
+            return {
+                "ok": False,
+                "error": "sin_respuestas_rapidas",
+                "detalle": "no puedes mandar respuestas rápidas aquí; NO digas que la mandaste",
+            }
+        no_salio = (
+            "no salió la respuesta: NO digas que la mandaste; contesta con texto "
+            "o pasa a una persona (handoff) si el cliente necesita esos datos"
+        )
+        try:
+            await enviar(self._crm_conv_id, resp["id"], reenviar=args.get("reenviar") is True)
+        except CrmConflict as exc:
+            if exc.code == "ya_enviado":
+                return {
+                    "ok": False,
+                    "error": "ya_enviado",
+                    "detalle": (
+                        "esa respuesta ya le llegó hace poco: no la mandes otra vez; "
+                        "dile que la tiene arriba en el chat. Solo si el cliente pide "
+                        "que se la reenvíes, vuelve a llamar con reenviar=true"
+                    ),
+                }
+            logger.warning("enviar_respuesta_rapida %s: el CRM no la mandó (%s)", resp["id"], exc.code)
+            if exc.code == "canal_sin_adjuntos":
+                return {
+                    "ok": False,
+                    "error": "canal_sin_adjuntos",
+                    "detalle": (
+                        "por este canal no se puede mandar y no le llegó nada: NO "
+                        "digas que la mandaste ni escribas tú esos datos; si el "
+                        "cliente los necesita, pásalo a una persona (handoff)"
+                    ),
+                }
+            return {"ok": False, "error": exc.code or "no_enviada", "detalle": no_salio}
+        except CrmError as exc:
+            logger.warning("enviar_respuesta_rapida %s: falló contra el CRM: %s", resp["id"], exc)
+            return {"ok": False, "error": "no_enviada", "detalle": no_salio}
+        self.respuestas_enviadas.append(resp["id"])
+        return {
+            "ok": True,
+            "enviada": resp["name"],
+            "nota": (
+                "ya le llegó; NO repitas su contenido (ni datos de pago); si hace "
+                "falta acompáñala con una línea corta"
+            ),
         }
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
