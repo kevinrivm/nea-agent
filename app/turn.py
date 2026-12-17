@@ -48,6 +48,8 @@ from app.prompt import build_system_prompt, zona_del_negocio
 from app.state import AppContext, BotMessage, InboundMessage, utcnow
 from app.tools import (
     ToolRuntime,
+    campos_ficha_del_contexto,
+    con_campos_de_ficha,
     con_mover_etapa,
     etapas_siguientes,
     profesionales_del_contexto,
@@ -613,6 +615,7 @@ async def _responder(
         fuentes=fuentes_del_contexto(context),
         documentos=documentos_del_contexto(context),
         respuestas=respuestas_del_contexto(context),
+        campos_ficha=campos_ficha_del_contexto(context),
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -1120,7 +1123,9 @@ async def _tool_loop(
     for _ in range(MAX_TOOL_ROUNDS):
         reply = await ctx.llm.complete(
             messages,
-            tools=con_enviar_respuesta_rapida(con_enviar_documento(con_consultar_fuente(
+            # vocerocrm-cloud 308: sin campos de ficha, `con_campos_de_ficha`
+            # devuelve el catálogo tal cual.
+            tools=con_campos_de_ficha(con_enviar_respuesta_rapida(con_enviar_documento(con_consultar_fuente(
                 solo_encendidas(
                     con_mover_etapa(
                         tool_schemas(
@@ -1134,6 +1139,7 @@ async def _tool_loop(
                 ),
                 getattr(runtime, "fuentes", []),
             ), getattr(runtime, "documentos", [])), getattr(runtime, "respuestas", [])),
+                getattr(runtime, "campos_ficha", [])),
         )
         if not reply.tool_calls:
             # Turno de puro texto. Vacío es "" (el modelo no escribió nada);

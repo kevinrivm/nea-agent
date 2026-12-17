@@ -13,7 +13,9 @@ nunca tumba el turno.
 """
 from __future__ import annotations
 
+import copy
 import logging
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -27,6 +29,7 @@ from app.crm import (
 )
 from app.dias import nombra_un_dia
 from app.profile import BusinessProfile
+from app.stall import FICHA_CIERRE
 from app.state import AppContext, Conversation, OfferedSlot
 
 logger = logging.getLogger("nea.tools")
@@ -505,6 +508,106 @@ def con_enviar_respuesta_rapida(
     return schemas + [schema_enviar_respuesta_rapida(respuestas)] if respuestas else schemas
 
 
+# vocerocrm-cloud 308 — Campos de ficha que define cada negocio. El CRM los
+# manda en `fichaFields` del contexto (`[{key, label, hint}]`, hasta 12) y Nea
+# los guarda con el `update_ficha` de siempre, con `key` como nombre del
+# argumento. Sin ellos la herramienta y el prompt son los de siempre.
+MAX_CAMPOS_FICHA = 12
+# El CRM descarta sin error una clave de ficha de más de 60 caracteres
+# (`normalizeFicha`): ofrecerla dejaría al modelo creyendo que la guardó.
+MAX_CLAVE_CAMPO = 60
+MAX_ETIQUETA_CAMPO = 80
+MAX_PISTA_CAMPO = 200
+_CLAVE_DE_CAMPO = re.compile(r"[a-z0-9_]+")
+
+
+def _claves_fijas_de_ficha() -> frozenset[str]:
+    ficha = next(t for t in TOOL_SCHEMAS if t["function"]["name"] == "update_ficha")
+    return frozenset(ficha["function"]["parameters"]["properties"]) | {FICHA_CIERRE}
+
+
+# Las claves de ficha que ya significan algo: las fijas de `update_ficha`
+# (`calificado` dispara la conversión en el CRM, `resultado` la escriben
+# book_session y route_out) y la del candado de cierre. Un campo del negocio
+# con una de ellas pisaría esas escrituras.
+CLAVES_FIJAS_FICHA = _claves_fijas_de_ficha()
+
+
+def _una_linea(valor: Any, tope: int) -> str:
+    """Texto en una sola línea y acotado: un salto no abre otra sección del prompt."""
+    if not isinstance(valor, str):
+        return ""
+    plano = " ".join(valor.split())
+    return plano if len(plano) <= tope else plano[:tope].rstrip() + "…"
+
+
+def campos_ficha_del_contexto(context: Any) -> list[dict[str, str]]:
+    """`fichaFields` del contexto: `[{key, label, hint}]`, ya limpios.
+
+    Nunca lanza: un contexto raro equivale a no tener campos. Se descarta la
+    entrada que no es objeto; la `key` vacía, de más de 60 caracteres o con
+    algo más que minúsculas, números y guion bajo; la que choca con una clave
+    fija (`CLAVES_FIJAS_FICHA`); la que repite una anterior (gana la primera),
+    y todo lo que pase de los primeros 12 campos válidos.
+    """
+    crudos = context.get("fichaFields") if isinstance(context, dict) else None
+    if not isinstance(crudos, list):
+        return []
+    out: list[dict[str, str]] = []
+    vistas: set[str] = set()
+    for c in crudos:
+        if len(out) >= MAX_CAMPOS_FICHA:
+            break
+        if not isinstance(c, dict):
+            continue
+        key = c.get("key")
+        if not (
+            isinstance(key, str)
+            and len(key) <= MAX_CLAVE_CAMPO
+            and _CLAVE_DE_CAMPO.fullmatch(key)
+        ):
+            continue
+        if key in CLAVES_FIJAS_FICHA or key in vistas:
+            continue
+        vistas.add(key)
+        out.append(
+            {
+                "key": key,
+                "label": _una_linea(c.get("label"), MAX_ETIQUETA_CAMPO) or key,
+                "hint": _una_linea(c.get("hint"), MAX_PISTA_CAMPO),
+            }
+        )
+    return out
+
+
+def con_campos_de_ficha(
+    schemas: list[dict[str, Any]], campos: list[dict[str, str]]
+) -> list[dict[str, Any]]:
+    """El catálogo del turno con los campos del negocio dentro de `update_ficha`.
+
+    Sin campos regresa la MISMA lista, sin tocar. Con campos copia solo
+    `update_ficha`: `TOOL_SCHEMAS` es global y lo comparten todos los
+    negocios, y mutarlo dejaría los campos de uno en el turno del siguiente.
+    Ninguno va en `required`: un campo obligatorio es una pregunta que el
+    modelo le va a hacer al lead. Con `update_ficha` apagada no hay dónde
+    ponerlos y el catálogo queda igual.
+    """
+    if not campos:
+        return schemas
+    out: list[dict[str, Any]] = []
+    for tool in schemas:
+        if tool.get("function", {}).get("name") == "update_ficha":
+            tool = copy.deepcopy(tool)
+            props = tool["function"]["parameters"]["properties"]
+            for c in campos:
+                props[c["key"]] = {
+                    "type": "string",
+                    "description": f"{c['label']}: {c['hint']}" if c["hint"] else c["label"],
+                }
+        out.append(tool)
+    return out
+
+
 def _sin_acentos(texto: str) -> str:
     import unicodedata
 
@@ -791,8 +894,13 @@ class ToolRuntime:
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
         respuestas: list[dict[str, Any]] | None = None,
+        campos_ficha: list[dict[str, str]] | None = None,
     ) -> None:
         self._ctx = ctx
+        # vocerocrm-cloud 308 — los campos de ficha del negocio que suma
+        # `update_ficha` en este turno (`fichaFields` del contexto). Guardarlos
+        # es el `_update_ficha` de siempre: no cambia.
+        self.campos_ficha: list[dict[str, str]] = list(campos_ficha or [])
         # vocerocrm-cloud 259 — qué respuestas rápidas puede mandar tal cual
         # (`quickReplies` del contexto).
         self.respuestas: list[dict[str, Any]] = list(respuestas or [])

@@ -19,6 +19,7 @@ import json
 from app.profile import BusinessProfile
 from app.state import Conversation, OfferedSlot
 from app.tools import (
+    campos_ficha_del_contexto,
     documentos_del_contexto,
     etapas_siguientes,
     fuentes_del_contexto,
@@ -377,6 +378,31 @@ def _lineas_respuestas_rapidas(context: dict | None) -> list[str]:
     ]
 
 
+def _lineas_campos_de_ficha(context: dict | None, profile: BusinessProfile) -> list[str]:
+    """vocerocrm-cloud 308 — los campos de ficha que definió el negocio.
+
+    Sin `fichaFields` (el negocio no definió campos, o un CRM de antes) no se
+    dice nada y el prompt queda idéntico. Tampoco con `update_ficha` apagada
+    en el perfil: pedirle guardar con una herramienta que no tiene es
+    pedirle que la invente. Qué preguntar no lo decide esto: lo deciden las
+    instrucciones del negocio.
+    """
+    campos = campos_ficha_del_contexto(context)
+    if not campos or not profile.permite("ficha"):
+        return []
+    lista = "; ".join(
+        f"{c['key']} («{c['label']}»" + (f": {c['hint']}" if c["hint"] else "") + ")"
+        for c in campos
+    )
+    return [
+        f"- CAMPOS DE LA FICHA que definió este negocio: {lista}. En cuanto el "
+        "cliente te diga uno de esos datos, guárdalo con update_ficha en ese "
+        "mismo turno, con esa clave y sus palabras resumidas en una línea. NO "
+        "hagas preguntas solo para llenarlos: qué preguntar lo deciden las "
+        "instrucciones del negocio. Si no lo dijo, no lo guardes."
+    ]
+
+
 def _lineas_profesionales(context: dict | None) -> list[str]:
     """vocero-cloud 233 — un número, varios profesionales.
 
@@ -626,6 +652,7 @@ def build_system_prompt(
             "por un saludo, un «ok» o una duda suelta sin intención, ni a una "
             "etapa que ya pasó. Es interno: jamás se lo anuncies."
         )
+    lines.extend(_lineas_campos_de_ficha(context, profile))
     ficha = contact.get("ficha") or {}
     filled = {k: v for k, v in ficha.items() if v not in (None, "", [])}
     if filled:
