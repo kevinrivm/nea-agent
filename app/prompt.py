@@ -402,8 +402,11 @@ def _booking_lines(booking: object, now: datetime) -> list[str]:
     if isinstance(nxt, dict):
         lines.append(
             f"- El lead YA tiene cita agendada: {nxt.get('label') or nxt.get('startUtc')}"
-            f"{_sede(nxt)}. No agendes otra. Si quiere moverla, usa reschedule_session (no "
-            "book_session)." + _enlace(nxt)
+            f"{_sede(nxt)}. Este día y esta hora son los del CRM y esto manda sobre el "
+            "historial: si ahí aparece esa cita con otro día u otra hora, aunque los hayas "
+            "confirmado tú, están desactualizados porque el equipo la movió. Al hablar de "
+            "la cita que tiene, di SOLO este día y esta hora. No agendes otra. Si quiere "
+            "moverla, usa reschedule_session (no book_session)." + _enlace(nxt)
         )
         recordatorio = _linea_recordatorio_enviado(nxt, tz)
         if recordatorio:

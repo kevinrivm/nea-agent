@@ -28,11 +28,13 @@ from app.candados import (
     MANIPULACION_ALERT,
     afirma_agendado,
     afirma_documento_enviado,
+    citas_equivocadas,
     enlaces_ajenos,
     horarios_inventados,
     intenta_manipular,
     promete_traspaso,
     quitar_enlaces,
+    quitar_frases,
 )
 from app.llm import LlmExhausted
 from app.stall import (
@@ -634,10 +636,19 @@ async def _responder(
     # rechace no puede volverse «conocida» para la segunda pasada.
     conocido = _lo_que_vio(messages)
     visto_hasta = len(messages)
-    inventados = await _horarios_inventados(ctx, conv, context, runtime, tz, final_text)
+    # La cita que el equipo movió en el CRM, dicha con la hora vieja del
+    # historial. Se juzga aparte y lo demás, sin esas frases: si era lo único
+    # malo, la respuesta sin ellas (`sin_cita_mala`) sirve pase lo que pase con
+    # la corrección. Sin frases malas todo lo de abajo es como siempre.
+    cita_mala = await _cita_equivocada(ctx, context, runtime, crm_conv_id, final_text)
+    sin_cita_mala = quitar_frases(final_text, cita_mala) if final_text and cita_mala else final_text
+    inventados = await _horarios_inventados(ctx, conv, context, runtime, tz, sin_cita_mala)
     motivo = _motivo_para_corregir(final_text, previos, puede_callar) or _motivo_candado(
-        final_text, runtime, conocido, inventados
+        sin_cita_mala, runtime, conocido, inventados
     )
+    respaldo = sin_cita_mala if cita_mala and motivo is None else None
+    if cita_mala:
+        motivo = "; además, ".join(m for m in (_motivo_cita(context, cita_mala), motivo) if m)
     if motivo is not None:
         logger.warning("turno %s: la respuesta no sirve (%s) — pido otra", crm_conv_id, motivo)
         if final_text and final_text.strip():
@@ -646,14 +657,29 @@ async def _responder(
         try:
             final_text = await _tool_loop(ctx, messages, runtime)
         except LlmExhausted:
-            logger.error("turno %s: el modelo se cayó al corregir — silencio + handoff error", crm_conv_id)
-            await _safe_handoff(ctx, crm_conv_id, "error", turno)
-            await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
-            return
+            if not respaldo:
+                logger.error("turno %s: el modelo se cayó al corregir — silencio + handoff error", crm_conv_id)
+                await _safe_handoff(ctx, crm_conv_id, "error", turno)
+                await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
+                return
+            final_text = respaldo
         # Lo que el modelo hizo en la segunda pasada también cuenta: si ahí
         # traspasó o reservó, el turno ya dejó rastro.
         puede_callar = puede_callar or runtime.handoff_reason is not None or runtime.booked or runtime.routed_out
         segundo = _motivo_para_corregir(final_text, previos, puede_callar)
+        # La cita con la hora vieja no tiene tercera oportunidad: se quita esa
+        # frase y el resto del mensaje sí sirve.
+        insiste = await _cita_equivocada(ctx, context, runtime, crm_conv_id, final_text)
+        if insiste and final_text:
+            logger.warning("turno %s: insiste en la hora vieja de la cita — quito esa frase", crm_conv_id)
+            final_text = quitar_frases(final_text, insiste)
+        if (cita_mala or insiste) and not (final_text and final_text.strip()):
+            if respaldo:
+                final_text, segundo = respaldo, None
+            elif runtime.handoff_reason is not None:
+                final_text, segundo = ACUSE_TRASPASO, None
+            else:
+                segundo = "solo hablaba de la cita, con otro día u otra hora"
         if segundo is None and final_text:
             # Un enlace que sigue sin estar en su información se quita; el
             # resto del mensaje sí sirve.
@@ -668,6 +694,8 @@ async def _responder(
                 segundo = "volvió a ofrecer horarios que la agenda no devolvió"
             elif _documento_no_enviado(final_text, runtime):
                 segundo = "volvió a decir que mandó un documento que no mandó"
+        if segundo is not None and respaldo:
+            final_text, segundo = respaldo, None
         if segundo is not None:
             logger.error(
                 "turno %s: tampoco la segunda sirve (%s) — acuse y traspaso a una persona",
@@ -969,6 +997,61 @@ async def _horarios_inventados(
                 permitidos.append(inicio)
     return horarios_inventados(
         texto, [p.astimezone(tz) for p in permitidos], datetime.now(tz)
+    )
+
+
+async def _cita_equivocada(
+    ctx: AppContext,
+    context: dict[str, Any] | None,
+    runtime: Any,
+    crm_conv_id: str,
+    texto: str | None,
+) -> list[str]:
+    """Las frases que dan la cita del lead con un día o una hora que no son los
+    de `booking.next`: el equipo la movió y el modelo repitió su historial.
+
+    Corre también al traspasar. No juzga si no hay con qué comparar (sin
+    `booking`, sin `next`, sin zona o sin hora legible) ni si la cita se
+    reservó o se movió en este turno: el contexto es de antes de eso.
+    """
+    booking = (context or {}).get("booking")
+    if not isinstance(booking, dict):
+        return []
+    nxt = booking.get("next")
+    if not texto or not isinstance(nxt, dict) or runtime.booked:
+        return []
+    try:
+        zona = ZoneInfo(str(booking.get("timezone") or ""))
+    except Exception:
+        return []
+
+    def locales(citas: list[Any]) -> list[datetime]:
+        inicios = (_parse_utc(str(c.get("startUtc") or "")) for c in citas if isinstance(c, dict))
+        return [i.astimezone(zona) for i in inicios if i is not None]
+
+    vigente = locales([nxt])
+    if not vigente:
+        return []
+    ahora = datetime.now(zona)
+    otras = locales([booking.get("unresolved")])
+    malas = citas_equivocadas(texto, vigente[0], ahora, otras)
+    if malas and getattr(ctx.crm, "supports_agenda_v2", False):
+        # Ahí el lead puede tener varias citas y `next` es solo la más próxima.
+        try:
+            otras += locales(await ctx.crm.list_bookings(crm_conv_id))
+        except Exception as exc:
+            logger.warning("turno %s: no pude leer sus otras citas (%s)", crm_conv_id, exc)
+        malas = citas_equivocadas(texto, vigente[0], ahora, otras)
+    return malas
+
+
+def _motivo_cita(context: dict[str, Any] | None, malas: list[str]) -> str:
+    nxt = ((context or {}).get("booking") or {}).get("next") or {}
+    return (
+        f"daba la cita que ya tiene con otro día u otra hora (\"{' '.join(' '.join(malas).split())}\"). "
+        f"La cita vigente es {nxt.get('label') or nxt.get('startUtc')}: manda sobre el "
+        "historial, porque el equipo la movió. Corrige solo ese dato y conserva lo "
+        "demás del mensaje"
     )
 
 

@@ -33,6 +33,7 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | El horario del equipo en el traspaso (`routing` → `handoff`, vocero-crm 068) | `ToolRuntime._handoff` en `app/tools.py` |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
 | Lo que el lead ve en WhatsApp (Markdown → WhatsApp) | `app/formato.py` |
+| La cita que el equipo movió en el CRM: que no salga la hora vieja (`booking.next` manda) | `citas_equivocadas` en `app/candados.py` + `_cita_equivocada` en `app/turn.py` · línea en `app/prompt.py` (`_booking_lines`) |
 | El candado de cierre (conversación sin rumbo) | `app/stall.py` + gate 1.5 de `app/turn.py` |
 | `/health` (versión, commit, modo, `llm`, webhook de Meta) | `app/main.py` · `app/version.py` |
 | Tablas en un esquema propio (`DATABASE_SCHEMA`) | `app/db.py` (`PgStore.connect`) |

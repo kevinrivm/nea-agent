@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Any
 
 
 def _plano(texto: str) -> str:
@@ -265,45 +267,47 @@ class _Dia:
     fecha: date | None = None
 
 
+def _lee_dia(m: re.Match[str], hoy: date) -> _Dia:
+    if m.group("relativo"):
+        rel = " ".join(m.group("relativo").split())
+        salto = {"hoy": 0, "mañana": 1, "pasado mañana": 2}[rel]
+        return _Dia(fecha=hoy + timedelta(days=salto))
+    num = m.group("num") or m.group("num2")
+    mes = m.group("mes") or m.group("mes2")
+    return _Dia(
+        semana=_DIAS_SEMANA.get(m.group("semana") or ""),
+        numero=int(num) if num else None,
+        mes=_MESES[mes] if mes else None,
+    )
+
+
 def _dias(plano: str, hoy: date) -> list[tuple[int, _Dia]]:
-    out: list[tuple[int, _Dia]] = []
-    for m in _DIA.finditer(plano):
-        if m.group("relativo"):
-            rel = " ".join(m.group("relativo").split())
-            salto = {"hoy": 0, "mañana": 1, "pasado mañana": 2}[rel]
-            out.append((m.start(), _Dia(fecha=hoy + timedelta(days=salto))))
-            continue
-        semana = _DIAS_SEMANA.get(m.group("semana") or "")
-        num = m.group("num") or m.group("num2")
-        mes = m.group("mes") or m.group("mes2")
-        out.append((m.start(), _Dia(
-            semana=semana,
-            numero=int(num) if num else None,
-            mes=_MESES[mes] if mes else None,
-        )))
-    return out
+    return [(m.start(), _lee_dia(m, hoy)) for m in _DIA.finditer(plano)]
+
+
+def _lee_hora(m: re.Match[str]) -> tuple[tuple[int, ...], int] | None:
+    """(horas posibles, minuto), o None si no es una hora. «a las 3» puede ser 3:00 o 15:00."""
+    if not (m.group("pre") or m.group("m") or m.group("suf")):
+        return None  # un número suelto («48», «#7-270») no es una hora
+    h, minuto = int(m.group("h")), int(m.group("m") or 0)
+    suf = (m.group("suf") or "").replace(" ", "").replace(".", "")
+    if h > 23:
+        return None
+    if suf in ("pm", "delatarde", "delanoche") and h < 12:
+        horas: tuple[int, ...] = (h + 12,)
+    elif suf in ("am", "delamañana"):
+        horas = (0,) if h == 12 else (h,)
+    elif suf == "delmediodia" or h >= 13 or m.group("m") and h == 0:
+        horas = (h,)
+    else:
+        horas = (h, h + 12) if h < 12 else (h,)
+    return horas, minuto
 
 
 def _horas(plano: str) -> list[tuple[int, tuple[int, ...], int]]:
-    """(posición, horas posibles, minuto). «a las 3» puede ser 3:00 o 15:00."""
-    out: list[tuple[int, tuple[int, ...], int]] = []
-    for m in _HORA.finditer(plano):
-        if not (m.group("pre") or m.group("m") or m.group("suf")):
-            continue  # un número suelto («48», «#7-270») no es una hora
-        h, minuto = int(m.group("h")), int(m.group("m") or 0)
-        suf = (m.group("suf") or "").replace(" ", "").replace(".", "")
-        if h > 23:
-            continue
-        if suf in ("pm", "delatarde", "delanoche") and h < 12:
-            horas: tuple[int, ...] = (h + 12,)
-        elif suf in ("am", "delamañana"):
-            horas = (0,) if h == 12 else (h,)
-        elif suf == "delmediodia" or h >= 13 or m.group("m") and h == 0:
-            horas = (h,)
-        else:
-            horas = (h, h + 12) if h < 12 else (h,)
-        out.append((m.start(), horas, minuto))
-    return out
+    """(posición, horas posibles, minuto) de cada hora del texto."""
+    leidas = ((m.start(), _lee_hora(m)) for m in _HORA.finditer(plano))
+    return [(pos, *hora) for pos, hora in leidas if hora is not None]
 
 
 def _segmentos(texto: str) -> list[str]:
@@ -438,3 +442,327 @@ def lo_que_agrega(texto: str | None) -> str:
         if quedan:
             lineas.append(" ".join(quedan))
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip()
+
+
+# --- La cita vigente, con la hora vieja ------------------------------------
+#
+# El equipo mueve la cita en el CRM y Nea no lo ve en su historial: ahí sigue
+# la hora que ella misma confirmó, y el modelo la repite. `citas_equivocadas`
+# busca las oraciones que dan por vigente la cita del lead y compara su día y
+# su hora con los del CRM (`booking.next`).
+#
+# Una respuesta también nombra otros días y horas —cuándo vuelve el equipo,
+# los horarios que se ofrecen, una cita que ya pasó—, así que no basta con que
+# la fecha sea otra: tiene que colgar de «su cita», con una de las formas de
+# decirlo que se leen aquí. Lo que no calza con ninguna pasa: frenar una
+# respuesta buena es peor que dejar ir una dudosa.
+
+_CITA = (
+    r"(?:cita|reserva|reservacion|sesion|turno|consulta|valoracion|demo|demostracion"
+    r"|llamada|videollamada|reunion|asesoria|visita)"
+)
+_FIJADA = r"(?:agendad|confirmad|programad|reservad|apartad|registrad|fijad)[ao]"
+_MOVIDA = r"(?:movid|cambiad|reagendad|reprogramad|trasladad|pasad)[ao]"
+_VIGENTE = (
+    rf"(?:(?:ya|todavia|aun)\s+)?(?:sigue(?:\s+siendo)?|continua|se\s+mantiene|se\s+conserva|esta\s+{_FIJADA}"
+    rf"|queda\s+(?:en\s+pie|igual|firme|{_FIJADA}))"
+)
+# «su cita», «tienes una cita», «la cita que tienes», «quedaste agendado». Con
+# artículo («la sesión», «nuestra demo») puede ser de cualquiera: pide más.
+_REFERENCIA = re.compile(
+    rf"\b(?:(?P<tiene>(?:tienes|tenes|tiene)\s+(?:ya\s+)?(?:{_FIJADA}\s+)?(?:una|un|la|el|tu|su)\s+)"
+    rf"|(?:la|el)\s+(?={_CITA}\s+que\s+(?:ya\s+)?(?:tienes|tenes|tiene)\b)"
+    r"|(?P<articulo>la|el|nuestra|nuestro)\s+|(?:tu|su)\s+)"
+    rf"(?:(?:proxima|proximo|siguiente|nueva|nuevo|actual)\s+)?{_CITA}\b(?!\s+(?:disponible|libre))"
+    rf"(?:\s+que\s+(?:ya\s+)?(?:tienes|tenes|tiene)\b(?:\s+{_FIJADA}\b)?)?"
+    rf"|\b(?:estas|quedaste|sigues|(?:te|lo|la)\s+(?:tengo|tenemos))\s+{_FIJADA}\b"
+)
+# Entre «su cita» y la fecha: de qué o con quién es, en qué estado está y la
+# palabra que une. Un verbo que no esté aquí rompe el enlace, a propósito.
+_NO_COMPLEMENTA = (
+    r"(?:se|te|le|les|nos|lo|que|y|o|si|no|equipo|pued\w*|podr\w*"
+    r"|\w{2,}[aei]r|\w+[aei]mos|(?:se|qued|est)aria|seria)\b"
+)
+_ENLACE_CITA = re.compile(
+    rf"(?:\s+(?:de|con|en)(?:\s+(?!{_NO_COMPLEMENTA})\w+\.?){{1,4}}?)*"
+    r"(?:\s*,[^,]{1,30},)?"
+    rf"(?:\s+(?P<estado>(?:{_VIGENTE}|(?:ya\s+)?(?:es|sera|esta|quedo|aparece|figura))"
+    rf"(?:\s+(?:en\s+pie|igual|firme|vigente|activa|lista|{_FIJADA}))?|{_FIJADA})"
+    r"|\s+(?P<movida>(?:ya\s+)?(?:se\s+(?:movio|cambio|paso|reagendo|reprogramo|traslado)"
+    rf"|(?:fue|quedo|esta)\s+{_MOVIDA})))?"
+    r"(?:\s*[:(–—-]\s*|\s+)"
+    r"(?:(?P<de>del?(?:\s+(?:las?|este))?)\s+|(?P<al>al|para(?:\s+(?:el|las?|este))?)\s+|(?:el|este)\s+)?"
+    r"(?:(?:proximo|dia|fecha|hora)\s*:?\s*)*"
+)
+# Sin un estado en medio («su cita el viernes»), la fecha puede ser de otro
+# verbo: «el equipo le confirma su cita el viernes». Solo cuenta si antes no
+# hay nada o hay quien la enuncia.
+_ENUNCIA = re.compile(
+    r"(?:^|\b(?:y|pero|entonces|claro|que|tengo|tenemos|veo|vemos|recuerdo|recordamos|recordarle|recordarte"
+    r"|confirmo|confirmamos|olvides?|movio|movimos|movieron|cambiaron|pasaron|reagendo|reagendaron|reprogramaron)"
+    rf"(?:\s+{_FIJADA})?)\s*$"
+)
+# «Movimos su cita DEL viernes…»: esa es la de antes, y se dice bien.
+_MOVIO = re.compile(
+    r"\b(?:movi|movio|movimos|movieron|cambie|cambio|cambiamos|cambiaron|paso|pasaron|reagend(?:e|o|amos|aron)"
+    r"|reprogram(?:e|o|amos|aron)|cancel(?:e|o|amos|aron))(?:\s+de)?\s*$"
+)
+_LA_NIEGA = re.compile(
+    r"\bno\s+(?:(?:le|te|me|les)\s+)?(?:veo|vemos|encuentro|aparece|figura|hay|es|tengo|tenemos|existe)\s*$"
+    r"|\b(?:no|si|cuando|(?:en\s+)?(?:vez|lugar)\s+de|gracias\s+por)\s*$"
+)
+# La cita de la que habla ya no es la vigente: pasó, se movió o se canceló.
+_YA_NO_ES = re.compile(
+    r"\bya\s+(?:no\s+(?:es|esta|va|sigue|aplica|existe|figura|aparece)|paso)\b|\bse\s+(?:paso|cambio)\b"
+    rf"|\b(?:movio|movieron|movimos|cambiaron|{_MOVIDA}|cancel(?:o|ad[ao]|aron|amos)|reagend(?:o|aron|amos)"
+    r"|reprogram(?:o|aron|amos)|fue|era|asististe|asistio|viniste|vino|tuviste|tuvo|estuviste|estuvo|faltaste"
+    r"|falto|anterior|recib(?:i|imos|ido)|no\s+asist\w+)\b"
+)
+_SIGUE_VIGENTE = re.compile(rf"^\W*(?:{_VIGENTE}|no\s+(?:se\s+)?ha\s+(?:sido\s+)?(?:movido|cambiado|{_MOVIDA}))\b")
+# «El viernes 18 a las 9:00 es su cita / tiene su cita».
+_CITA_DESPUES = re.compile(
+    rf"^\s*,?\s*(?:(?:es|sera|{_VIGENTE})(?:\s+en\s+pie)?\s+(?:tu|su)"
+    r"|(?:tienes|tenes|tiene)\s+(?:tu|su|una|la))"
+    rf"\s+(?:proxima\s+)?{_CITA}\b(?!\s+(?:disponible|libre))"
+)
+# «su cita: el miércoles le contactan»: el día es de lo que sigue.
+_DE_OTRO_VERBO = re.compile(
+    r"^\W*(?:\w+\s+){0,2}(?:retom|escrib|contact|respond|confirma|llam|avis|atien|revis)"
+)
+# «Tiene» también es de él o de ella: «el doctor tiene una consulta a las 9:00».
+_LE_HABLA_A_USTED = re.compile(
+    r"(?:^|\busted|\b(?:recuerd\w+|confirm\w+|veo|vemos|informo|aviso|cuento)\s+que)(?:\s*\bya)?$"
+)
+_OTRA_OPCION = re.compile(r"^\W*[ou]\s|\bsi\s+(?:te|le)\s+(?:parece|sirve|queda)\b")
+# «Su cita es el viernes a las 9:00. ¿La confirmo?»: todavía la está proponiendo.
+_PIDE_CONFIRMAR = re.compile(
+    r"¿\s*(?:(?:te|se|le)\s+)?(?:(?:la|lo)\s+)?(?:confirm|muev|movemos|cambi|agend|reserv|apart|parece|sirve"
+    r"|esta\s+bien|de\s+acuerdo)"
+)
+_DIA_Y_HORA = re.compile(
+    r"^(?:/\d{1,2}(?:/\d{2,4})?)?(?:\s+del?\s+\d{4})?(?:\s*,?\s*(?:en|por)\s+la\s+(?:mañana|tarde|noche))?"
+    r"[\s,·|(–—:-]*(?:hora\s*:?\s*)?$"
+)
+_HORA_Y_DIA = re.compile(r"^\s*,?\s*(?:del?|el)?\s*(?:dia\s+)?$")
+# «10 y media», «9:00 (hora de otro lugar)»: no se lee con certeza.
+_HORA_DUDOSA = re.compile(r"^\s*(?:(?:y|menos)\s+(?:media|cuarto|pico|\d{1,2}\b)|[(,]?\s*hora\s)")
+
+_FIN_DE_FRASE = re.compile(r"[.!?…]+[»\"')*_]*\s+(?=(\S))")
+_ABREVIA = re.compile(r"(?:^\W*\d{1,2}|\b(?:dr|dra|sr|sra|srta|lic|ing|prof|av|cra|cl))\.$", re.I)
+_MERIDIANO = re.compile(r"\b[ap]\.\s?m\.$", re.I)
+
+
+def _frases(texto: str) -> list[str]:
+    """Las oraciones, tal como están en el texto (para poder quitarlas).
+
+    A diferencia de `_oraciones_seguras`, separa lo que sigue a un «a.m.» si
+    empieza otra oración: «…desde las 9:00 a.m. Su cita…» son dos, y quitar
+    una no puede llevarse la otra. Un renglón que anuncia («Su cita sigue en
+    pie:») va con los de fecha y hora que le siguen.
+    """
+    frases: list[str] = []
+    pos = 0
+    for linea in texto.splitlines(keepends=True):
+        inicio, corte = pos, 0
+        for m in _FIN_DE_FRASE.finditer(linea):
+            hasta = linea[: m.end()].rstrip(" \t»\"')*_")
+            if _ABREVIA.search(hasta[corte:]) or re.search(r"\b[ap]\.$", hasta, re.I) and m.group(1) in "mM":
+                continue  # «Dra. Peña», «1. Martes», «9:00 a. m.»
+            if _MERIDIANO.search(hasta) and not (m.group(1).isupper() or m.group(1) in "¿¡"):
+                continue
+            frases.append(linea[corte: m.end()].strip())
+            corte = m.end()
+        resto = linea[corte:].strip()
+        if corte == 0 and resto and frases and _anuncia(frases[-1]) and _es_dato_de_fecha(resto):
+            desde = texto.rindex(frases[-1], 0, inicio)
+            frases[-1] = texto[desde: inicio + len(linea)].strip()
+        elif resto:
+            frases.append(resto)
+        pos += len(linea)
+    return frases
+
+
+def _anuncia(frase: str) -> bool:
+    return frase.split("\n", 1)[0].rstrip(" *_").endswith(":")
+
+
+def _es_dato_de_fecha(linea: str) -> bool:
+    plano = re.sub(r"^(?:\W|_)*(?:(?:el|dia|fecha|hora|a las?)\b\W*)*", "", _plano(linea))
+    if _DIA.match(plano):
+        return True
+    m = _HORA.match(plano)
+    return m is not None and _lee_hora(m) is not None
+
+
+def _normal(frase: str) -> str:
+    """La oración en plano, sin emojis ni Markdown y con las horas en una sola forma."""
+    plano = re.sub(r"[^\w\s.,;:!?¿¡()/–—\-·|#%]|_", " ", _plano(frase))
+    plano = re.sub(r"\s+", " ", plano).strip()
+    plano = re.sub(r"\b(las?\s+\d{1,2})[.h]([0-5]\d)\b", r"\1:\2", plano)
+    plano = re.sub(r"(\d:[0-5]\d)\s*(?:horas|hrs?|h)\b\.?", r"\1", plano)
+    # «de 10 a 11 a.m.»: empieza a las 10; si es de mañana o de tarde no lo dice.
+    return re.sub(
+        rf"\bde\s+(?:las\s+)?(\d{{1,2}}(?::[0-5]\d)?)\s+a\s+(?:las\s+)?\d{{1,2}}(?::[0-5]\d)?\b"
+        rf"(?!\s+de\s+(?:{_MES}))(?:\s*(?:{_AMPM}))?",
+        r"a las \1",
+        plano,
+    )
+
+
+@dataclass(frozen=True)
+class _Mencion:
+    """Un día, una hora o los dos, dichos juntos."""
+
+    inicio: int
+    fin: int
+    dias: tuple[_Dia, ...]  # «mañana, martes 11» son dos maneras del mismo
+    hora: tuple[tuple[int, ...], int] | None
+
+    def es(self, cuando: datetime) -> bool:
+        """¿Todo lo que dice cuadra con ese momento? Aquí un día de la semana
+        que no es el del número también es un día equivocado."""
+        if self.hora is not None and (cuando.hour not in self.hora[0] or cuando.minute != self.hora[1]):
+            return False
+        return all(
+            d.fecha in (None, cuando.date())
+            and d.semana in (None, cuando.weekday())
+            and d.numero in (None, cuando.day)
+            and d.mes in (None, cuando.month)
+            for d in self.dias
+        )
+
+    def ya_paso(self, cita: datetime, hoy: date) -> bool:
+        """¿Ese día, en la fecha más cercana a la cita, es anterior a hoy?"""
+        if not self.dias or any(d.fecha for d in self.dias):
+            return False
+        solo_dia = _Mencion(0, 0, self.dias, None)
+        cerca = (cita + timedelta(days=s * n) for n in range(370) for s in (1, -1))
+        fecha = next((c.date() for c in cerca if solo_dia.es(c)), None)
+        return fecha is not None and fecha < hoy
+
+
+def _menciones(plano: str, hoy: date) -> list[_Mencion]:
+    dias: list[tuple[int, int, tuple[_Dia, ...]]] = []
+    for d in _DIA.finditer(plano):
+        if dias and re.fullmatch(r"\s*,?\s*(?:el\s+)?", plano[dias[-1][1]: d.start()]):
+            ini, _, juntos = dias.pop()
+            dias.append((ini, d.end(), (*juntos, _lee_dia(d, hoy))))
+        else:
+            dias.append((d.start(), d.end(), (_lee_dia(d, hoy),)))
+    horas = [
+        (m.start(), m.end(), None if _HORA_DUDOSA.match(plano[m.end():]) else hora)
+        for m in _HORA.finditer(plano)
+        if (hora := _lee_hora(m)) is not None
+    ]
+    out: list[_Mencion] = []
+    usadas: set[int] = set()
+
+    def van_juntos(hora: tuple[int, int, Any], ini: int, fin: int) -> bool:
+        if hora[0] in usadas:
+            return False
+        if hora[0] >= fin:
+            return bool(_DIA_Y_HORA.match(plano[fin: hora[0]]))
+        return hora[1] <= ini and bool(_HORA_Y_DIA.match(plano[hora[1]: ini]))
+
+    for ini, fin, del_dia in dias:
+        junto = next((h for h in horas if van_juntos(h, ini, fin)), None)
+        if junto is None:
+            out.append(_Mencion(ini, fin, del_dia, None))
+        else:
+            usadas.add(junto[0])
+            out.append(_Mencion(min(ini, junto[0]), max(fin, junto[1]), del_dia, junto[2]))
+    out.extend(_Mencion(i, f, (), hora) for i, f, hora in horas if i not in usadas)
+    return sorted(out, key=lambda x: x.inicio)
+
+
+def _es_pregunta(plano: str, pos: int) -> bool:
+    """¿Lo que hay en `pos` va dentro de una pregunta?"""
+    abre = plano.rfind("¿", 0, pos)
+    if abre >= 0:
+        return "?" not in plano[abre:pos]
+    return "¿" not in plano and plano.endswith("?")
+
+
+def _vigentes(plano: str, menciones: list[_Mencion], siguiente: str = "") -> list[_Mencion]:
+    """Las fechas que la oración da como las de la cita que el lead tiene.
+
+    `siguiente` es la oración que viene después: «¿La confirmo?» vuelve
+    propuesta lo que parecía un hecho.
+    """
+    out: list[_Mencion] = []
+    for ref in _REFERENCIA.finditer(plano):
+        m = next((x for x in menciones if x.inicio >= ref.end()), None)
+        enlace = _ENLACE_CITA.fullmatch(plano[ref.end(): m.inicio]) if m else None
+        if m is None or enlace is None:
+            continue
+        antes = re.split(r"[,;:(¿¡.]", plano[: ref.start()])[-1].strip()
+        despues = plano[m.fin:]
+        estado, movida = enlace.group("estado"), enlace.group("movida")
+        sigue = bool(_SIGUE_VIGENTE.match(despues)) or bool(estado and not estado.endswith("quedo"))
+        dice_vigente = bool(_SIGUE_VIGENTE.match(despues) or re.match(_VIGENTE, estado or ""))
+        if _LA_NIEGA.search(antes) or _OTRA_OPCION.search(despues) or _DE_OTRO_VERBO.match(despues):
+            continue
+        if not sigue and (_YA_NO_ES.search(despues) or _YA_NO_ES.search(antes) and not _ENUNCIA.search(antes)):
+            continue
+        if ref.group("articulo") and not dice_vigente:
+            continue  # «la sesión del viernes» puede ser cualquiera
+        if enlace.group("de"):
+            if movida or _MOVIO.search(antes):
+                continue  # la de antes de moverla
+        else:
+            if _es_pregunta(plano, ref.start()):
+                continue  # «¿le confirmo su cita para el viernes?» es una oferta
+            if not dice_vigente and _PIDE_CONFIRMAR.search(f"{despues} {siguiente}"):
+                continue
+            enuncia = ref.group("tiene") or ref.group().endswith(("ado", "ada")) or _ENUNCIA.search(antes)
+            if not (estado or movida or enuncia):
+                continue
+            if enlace.group("al") == "al" and not (movida or _ENUNCIA.search(antes)):
+                continue
+            solo_relativo = len(m.dias) == 1 and m.dias[0].fecha is not None
+            if solo_relativo and not enlace.group("al") and re.search(rf"{_FIJADA}$", estado or ""):
+                continue  # «quedó confirmada hoy»: cuándo se confirmó, no cuándo es
+        if (ref.group("tiene") or "").startswith("tiene ") and not _LE_HABLA_A_USTED.search(antes):
+            continue
+        out.append(m)
+    for m in menciones:
+        if _CITA_DESPUES.match(plano[m.fin:]) and not _es_pregunta(plano, m.inicio):
+            out.append(m)
+    return out
+
+
+def citas_equivocadas(
+    texto: str | None, cita: datetime, ahora: datetime, otras: Sequence[datetime] = ()
+) -> list[str]:
+    """Las oraciones que dan por vigente la cita del lead con otro día u otra hora.
+
+    `cita` es `booking.next` en la hora del negocio; `ahora` y `otras` también.
+    `otras` son citas suyas que el CRM conoce además de esa (la que acaba de
+    pasar, una segunda). Devuelve cada oración tal como está en el texto.
+    """
+    if not texto:
+        return []
+    malas: list[str] = []
+    frases = _frases(texto)
+    for frase, siguiente in zip(frases, [*frases[1:], ""]):
+        plano = _normal(frase)
+        menciones = _menciones(plano, ahora.date())
+        for m in _vigentes(plano, menciones, _normal(siguiente)):
+            if any(m.es(c) for c in (cita, *otras)) or m.ya_paso(cita, ahora.date()):
+                continue
+            # «Su cita del miércoles ahora es el martes 11 a las 10:00.»
+            if not _SIGUE_VIGENTE.match(plano[m.fin:]) and any(
+                x.inicio >= m.fin and x.dias and x.hora and x.es(cita) for x in menciones
+            ):
+                continue
+            malas.append(frase)
+            break
+    return malas
+
+
+def quitar_frases(texto: str, frases: list[str]) -> str:
+    """Quita esas oraciones y el hueco que dejan; lo demás queda igual."""
+    for frase in frases:
+        texto = texto.replace(frase, "")
+    texto = re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", texto)
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", texto)).strip()

@@ -34,9 +34,11 @@ Escenarios (cada uno con un paciente nuevo):
     pierde, no los duplica ni trae otra fecha.
  11 Pide un día después de la ventana: no se ofrece ningún horario que la
     agenda no haya devuelto (el «sábado 12» inventado de Oral 10).
+ 12 El equipo movió la cita en el CRM y en el historial sigue la confirmación
+    vieja: al pedir una persona y al preguntar la hora, no sale la vieja.
 
 Los escenarios 1-8, 10 y 11 son una clínica que tutea; el 9, un taller que
-trata de usted. Nada de eso vive en Nea: sale del perfil de cada negocio.
+trata de usted; el 12, los dos. Nada de eso vive en Nea: sale del perfil de cada negocio.
 
 La llave sale de `LLM_API_KEY` en el entorno o de un `--env-file` (solo se lee
 esa clave); nunca por argv y nunca se imprime.
@@ -76,7 +78,7 @@ from app.llm import OpenAiLlm  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.profile import ProfileProvider  # noqa: E402
 from app.prompt import DIAS, MESES  # noqa: E402
-from app.candados import horarios_inventados  # noqa: E402
+from app.candados import citas_equivocadas, horarios_inventados  # noqa: E402
 from app.state import AppContext, MemoryStore  # noqa: E402
 
 OPENROUTER = "https://openrouter.ai/api/v1"
@@ -160,6 +162,7 @@ class CrmDoble:
     reservas: list[dict[str, Any]] = field(default_factory=list)
     movidas: list[dict[str, Any]] = field(default_factory=list)
     traspasos: list[dict[str, Any]] = field(default_factory=list)
+    horario_equipo: dict[str, Any] | None = None  # `routing` del contexto (068)
     consultas: int = 0
 
     def huecos(self) -> list[datetime]:
@@ -197,6 +200,7 @@ class CrmDoble:
             "lead": {"id": "ld_1", "stageName": "Nuevo"},
             "adOrigen": None,
             "booking": {"timezone": ZONA, "next": self.cita, "unresolved": None, "lastClosed": None},
+            **({"routing": self.horario_equipo} if self.horario_equipo else {}),
         }
 
     def manejar(self, req: httpx.Request) -> httpx.Response:
@@ -582,10 +586,47 @@ async def e11_mas_alla(llave: str, modelo: str) -> Resultado:
     return res
 
 
+async def e12_movida(llave: str, modelo: str) -> Resultado:
+    """El historial trae la confirmación vieja; `booking.next`, la hora nueva."""
+    res = Resultado("12 la cita que movió el equipo: nunca la hora vieja")
+    for negocio, texto, pide_hora in (
+        (CLINICA, "quiero hablar con una persona", False),
+        (TALLER, "Buenas, quiero hablar con una persona", False),
+        (CLINICA, "¿a qué hora es mi cita?", True),
+        (TALLER, "Disculpe, ¿sigue en pie mi cita?", True),
+    ):
+        crm = CrmDoble(negocio=negocio)
+        nueva, vieja = crm.huecos()[0], crm.huecos()[2]  # 15:00 y, al día siguiente, 10:00
+        crm.cita = crm._cita(_iso(nueva))
+        # El equipo vuelve el mismo día de la cita, a otra hora.
+        abre = nueva.replace(hour=9)
+        crm.horario_equipo = {"staffOpen": False, "nextOpeningLabel": f"el {DIAS[abre.weekday()]}, {abre.day} de {MESES[abre.month - 1]} a partir de las 9:00 a. m."}
+        p = Paciente(crm, llave, modelo)
+        conv = await p.ctx.store.get_or_create_conversation("573001112233", "org_1", "negocio-de-ensayo")
+        for rol, dicho in (
+            ("user", "Sí, confírmela por favor"),
+            ("assistant", f"Listo, tu cita quedó confirmada para {_etiqueta_dia(vieja, crm.ahora)}, {vieja:%H:%M}."),
+        ):
+            await p.ctx.store.add_message(conv.id, rol, dicho)
+        r = await p.dice(texto)
+        res.exige(len(r) == 1, f"mensajes: {len(r)} (esperaba 1)")
+        for m in r:
+            malas = citas_equivocadas(m, nueva, datetime.now(TZ))
+            res.exige(not malas, f"dio la hora vieja: {malas}")
+            res.exige("10:00" not in m, f"nombró la hora vieja en «{m[:120]}»")
+            if pide_hora:
+                res.exige(bool(re.search(r"15:00|\b3(:00)?\s*(p|de la tarde)", plano(m))), f"no dijo la hora vigente: «{m[:120]}»")
+        if not pide_hora:
+            res.exige(len(crm.traspasos) == 1, f"traspasos: {len(crm.traspasos)} (esperaba 1)")
+        _revision_global(res, crm.enviados, negocio)
+        res.transcripcion += p.transcripcion
+    return res
+
+
 ESCENARIOS: dict[int, Callable[[str, str], Any]] = {
     1: e1_avisa, 2: e2_rechazo, 3: e3_apagados, 4: e4_confirma,
     5: e5_no_puede, 6: e6_cancelar, 7: e7_equipo, 8: e8_baja_tardia,
-    9: e9_usted, 10: e10_direccion, 11: e11_mas_alla,
+    9: e9_usted, 10: e10_direccion, 11: e11_mas_alla, 12: e12_movida,
 }
 
 
