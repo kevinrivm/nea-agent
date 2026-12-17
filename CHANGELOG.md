@@ -6,6 +6,31 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
+### Fork `sramzz/nea-agent` — 2.1.0-fork.3
+
+La cita que el equipo mueve en el CRM: Nea ya no repite la hora que ella misma
+había confirmado. Los avisos de ese cambio los manda el CRM y no están en su
+memoria, así que el modelo seguía su historial aunque `booking.next` trajera la
+hora nueva.
+
+- **El prompt lo dice**: el día y la hora de `booking.next` mandan sobre el
+  historial; otra hora ahí para esa cita está desactualizada porque el equipo
+  la movió, y solo se nombra la vigente.
+- **Candado de la cita vigente** (`citas_equivocadas` en `app/candados.py`):
+  si la respuesta da por vigente la cita del lead con un día o una hora que no
+  son los de `booking.next`, se le pide al modelo UNA corrección; si insiste (o
+  la corrección falla), sale esa frase y se queda el resto. Corre también en
+  los turnos que traspasan, donde `horarios_inventados` no mira. Si al quitarla
+  no queda nada, va el acuse corto y pasa a una persona, como siempre.
+- Solo juzga la fecha que cuelga de «su cita» (o demo, sesión, reserva…). Pasan
+  la hora a la que vuelve el equipo, los horarios que se ofrecen, una cita que
+  ya pasó y explicar el cambio («ya no es el martes: es el jueves»). Lo que no
+  está claro, también pasa.
+- Día, hora y zona salen de `booking`. Sin `booking`, con `next` en null, sin
+  zona o si la cita se reservó o movió en ese turno, no se juzga nada. En
+  Vocero Cloud, antes de corregir se miran las demás citas del cliente.
+- Autoprueba: escenario 12 (el historial con la hora vieja, dos negocios).
+
 ### Fork `sramzz/nea-agent` — 2.1.0-fork.2
 
 Lo que vio Oral 10 al probar por WhatsApp (5–6 dic 2026).
