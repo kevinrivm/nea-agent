@@ -444,11 +444,17 @@ class BrainsCrmClient(CrmClient):
         per_day: int | None = None,
         days: int | None = None,
         agenda_id: str | None = None,
+        servicio_id: str | None = None,
+        cualquier_profesional: bool = False,
     ) -> dict[str, Any]:
         """Huecos + `query` (hasta dónde llega lo consultado), sin recortar.
 
         `agenda_id` (vocero-cloud 233): los de UN profesional de
         `booking.agendas`. Sin él, los de todos, cada instante una vez.
+
+        `servicio_id` y `cualquier_profesional` son de vocero-crm 075 (el
+        raíz): se aceptan para que el turno no reviente si llegan, y no
+        viajan, porque este CRM no los conoce.
 
         Sin recorte a propósito: con `date` el CRM registra como oferta TODAS
         las horas de ese día, y si Nea se quedara con menos, rechazaría por su

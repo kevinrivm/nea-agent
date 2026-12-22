@@ -7,6 +7,7 @@ Endpoints:
   PUT  /api/bot/ficha      {conversationId, ficha}
   POST /api/bot/handoff    {conversationId, reason}
   GET  /api/bot/availability?conversationId=&limit=&perDay=&days=
+                              [&date=&agendaId=&servicioId=&cualquierProfesional=]
                                                     → huecos repartidos por día,
                                                       REGISTRADOS como la oferta
                                                       de esa conversación
@@ -346,10 +347,17 @@ class CrmClient:
         per_day: int | None = None,
         days: int | None = None,
         agenda_id: str | None = None,
+        servicio_id: str | None = None,
+        cualquier_profesional: bool = False,
     ) -> dict[str, Any]:
         """Huecos + `query`: hasta dónde llega lo consultado.
 
-        `agenda_id` no viaja: el CRM raíz tiene una sola agenda.
+        vocero-crm 075 — `agenda_id` (`agendaId`: la persona pidió a quien
+        atiende), `servicio_id` (`servicioId`: qué se agenda) y
+        `cualquier_profesional` (`cualquierProfesional=true`: lo quiere antes
+        y le da igual con quién). Solo viajan con valor: un CRM sin la 075
+        recibe la petición de siempre (y los ignora si llegaran). Los ids
+        salen de `booking.agendas` y `booking.servicios`, nunca del modelo.
 
         `query` es None contra un CRM que todavía no la manda; quien consume
         tiene que tratar entonces la lista como parcial. `date` lo ignora un
@@ -363,6 +371,12 @@ class CrmClient:
             params["days"] = days
         if date:
             params["date"] = date
+        if agenda_id:
+            params["agendaId"] = agenda_id
+        if servicio_id:
+            params["servicioId"] = servicio_id
+        if cualquier_profesional:
+            params["cualquierProfesional"] = "true"
         resp = await self._request("GET", "/api/bot/availability", params=params)
         _404_de_agenda(resp, "availability")
         if resp.status_code != 200:
