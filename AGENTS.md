@@ -29,6 +29,8 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | El webhook de Meta que ya no se recibe (503) | `app/webhook_retirado.py` |
 | Seguimiento | `app/followup.py` |
 | Recordatorios de la cita que manda Vocero raíz (070): avisar al agendar, entender a quien contesta uno | `app/recordatorios.py` · líneas en `app/prompt.py` (`_linea_recordatorios`, `_linea_recordatorio_enviado`) · confirmación fija en `ToolRuntime.finalize_reply` |
+| Servicio, quién atiende y dónde (vocero-crm 075: `booking.servicios`, `servicioId`, `cualquierProfesional`, `motivoVacio`, `agenda`/`lugar` en cada hora) | `con_servicios`, `_propose_slots`, `_motivo_vacio` y `_quien_y_donde` en `app/tools.py` · `consultar_huecos` en `app/crm.py` · `_lineas_servicios` en `app/prompt.py` |
+| Mandar fotos de los álbumes del negocio (vocero-crm 076: `POST /api/bot/images`) | `enviar_imagenes` en `app/tools.py` · `CrmClient.enviar_imagenes` en `app/crm.py` · `imagenes` del perfil en `app/profile.py` · `_lineas_imagenes` en `app/prompt.py` |
 | El horario del equipo en el traspaso (`routing` → `handoff`, vocero-crm 068) | `ToolRuntime._handoff` en `app/tools.py` |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
 | Lo que el lead ve en WhatsApp (Markdown → WhatsApp) | `app/formato.py` |
@@ -131,6 +133,18 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   `automatico`). Quien contesta uno se entiende por
   `booking.next.recordatoriosEnviados` + `sede`: confirma → gracias; no
   puede → horarios y mover; cancelar sin fecha → el equipo (handoff).
+- **Servicio y profesional los decide el CRM** (075). Sin `booking.servicios`
+  en el contexto, `propose_slots` no pide servicio y todo queda como antes. Con
+  servicios, `servicio_id` solo acepta ids de esa lista (otro → error sin
+  llamar al CRM); un servicio que agenda el equipo (`bookable: false` o
+  `motivoVacio=servicio_solo_personal`) pasa a una persona aunque el modelo se
+  olvide del handoff. Con quién y dónde salen de la respuesta del CRM, nunca
+  del modelo.
+- **Las imágenes las manda el CRM** (076), y solo de los álbumes del perfil con
+  `imagenes` encendida en `tools` (optativa: `tools` ausente no la enciende).
+  `POST /api/bot/images` puede tardar minutos (`TIEMPO_IMAGENES_S`). Un error o
+  una respuesta en duda nunca tumba el turno: el modelo recibe qué decir y no
+  vuelve a pedir imágenes en ese turno. En Vocero Cloud no se ofrece.
 
 ## Definición de Hecho
 

@@ -6,6 +6,43 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
+### Fork `sramzz/nea-agent` — 2.1.0-fork.4
+
+Dos cosas que el CRM ya ofrece y Nea no usaba. Las dos son aditivas: contra un
+CRM que no las manda, Nea se comporta igual que en la 2.1.0-fork.3.
+
+**Servicio, quién atiende y dónde (vocero-crm 075).**
+
+- Con `booking.servicios` en el contexto, el prompt lista los servicios
+  (duración, descripción, cuál es el predeterminado y cuáles agenda el equipo)
+  y `propose_slots` gana `servicio_id` (solo ids de esa lista) y
+  `cualquier_profesional`. El cliente del CRM manda `servicioId`, `agendaId` y
+  `cualquierProfesional` solo cuando tienen valor.
+- `motivoVacio` se traduce: `servicio_solo_personal` → pasa a una persona
+  (el código fuerza el handoff si el modelo no lo hace), `profesional_no_apto`
+  → buscar sin profesional, `servicio_invalido` → la lista de servicios
+  agendables. Con `agendaHabitual`, el prompt sabe quién atendió la última vez.
+- Cada hora dice «con» quién, y «en» qué lugar cuando en la lista hay más de
+  uno. La confirmación de reservar y de mover añade con quién, «Lugar: nombre,
+  dirección.» y «Cómo llegar: mapa». Si el modelo repite la dirección o el
+  mapa, sale una sola vez.
+
+**Fotos de los álbumes del negocio (vocero-crm 076).**
+
+- Herramienta `enviar_imagenes(album_id, cantidad)`, optativa: solo con
+  `imagenes` en `tools` del perfil y álbumes en `imagenes.albumes`. La manda el
+  CRM por `POST /api/bot/images` (hasta 250 s de espera), nunca Nea.
+- Cada respuesta del CRM le dice al modelo qué contar: cuántas salieron, que
+  no hay nuevas, el límite del día, el canal sin imágenes, la IA en pausa o
+  Meta sin confirmar («no digas que llegó ni que no llegó»). Un álbum que ya
+  no existe o la herramienta apagada refrescan el perfil. Máximo dos envíos
+  por turno; tras un fallo no se vuelve a intentar en ese turno.
+- En Vocero Cloud no se ofrece (no hay ruta de imágenes en `/api/brains/*`).
+
+Al actualizar: nada que configurar, sin variables nuevas ni migraciones. Ojo:
+el worker del despacho corta cada turno a los 240 s; un envío de imágenes que
+tarde más que eso termina en handoff `error`.
+
 ### Fork `sramzz/nea-agent` — 2.1.0-fork.3
 
 La cita que el equipo mueve en el CRM: Nea ya no repite la hora que ella misma
