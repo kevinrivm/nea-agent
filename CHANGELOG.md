@@ -147,9 +147,10 @@ Sin migraciones ni variables nuevas. Con un CRM anterior a la
 
 ### Seguridad
 
-- **`pypdf` 6.21.2 → 6.21.4**: cierra siete CVE (CVE-2026-119203 a
-  CVE-2026-119209) que hacían fallar `pip-audit` en el job `verify`. Es la
-  librería que lee los PDF del conocimiento.
+- **`pypdf` 6.21.2 → 7.4.2**: cierra ocho CVE (CVE-2026-119203 a
+  CVE-2026-119209 y CVE-2026-150312, un PDF armado para agotar la memoria). Es
+  la librería que lee los PDF del conocimiento. De paso, las tablas salen por
+  fila («Limpieza $900») y no una celda por renglón.
 
 ## 2.0.2 — 2026-10-22
 
