@@ -150,9 +150,12 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   del modelo.
 - **Las imágenes las manda el CRM** (076), y solo de los álbumes del perfil con
   `imagenes` encendida en `tools` (optativa: `tools` ausente no la enciende).
-  `POST /api/bot/images` puede tardar minutos (`TIEMPO_IMAGENES_S`). Un error o
-  una respuesta en duda nunca tumba el turno: el modelo recibe qué decir y no
-  vuelve a pedir imágenes en ese turno. En Vocero Cloud no se ofrece.
+  `POST /api/bot/images` puede tardar minutos, pero el worker corta el turno a
+  los 240 s: las esperas de un turno suman como mucho `TIEMPO_IMAGENES_S`
+  (140 s) y con menos de `MINIMO_PARA_IMAGENES_S` por delante no se pide. Un
+  error, una espera agotada o una respuesta en duda nunca tumban el turno: el
+  modelo recibe qué decir (sin afirmar lo que no se sabe), no vuelve a pedir
+  imágenes en ese turno y no hay traspaso. En Vocero Cloud no se ofrece.
 
 ## Definición de Hecho
 

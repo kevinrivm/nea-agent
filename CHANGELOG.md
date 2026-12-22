@@ -31,17 +31,22 @@ CRM que no las manda, Nea se comporta igual que en la 2.1.0-fork.3.
 
 - Herramienta `enviar_imagenes(album_id, cantidad)`, optativa: solo con
   `imagenes` en `tools` del perfil y álbumes en `imagenes.albumes`. La manda el
-  CRM por `POST /api/bot/images` (hasta 250 s de espera), nunca Nea.
+  CRM por `POST /api/bot/images`, nunca Nea.
 - Cada respuesta del CRM le dice al modelo qué contar: cuántas salieron, que
   no hay nuevas, el límite del día, el canal sin imágenes, la IA en pausa o
   Meta sin confirmar («no digas que llegó ni que no llegó»). Un álbum que ya
   no existe o la herramienta apagada refrescan el perfil. Máximo dos envíos
   por turno; tras un fallo no se vuelve a intentar en ese turno.
+- La espera cabe en el turno: todas las de un turno suman como mucho 140 s
+  (`TIEMPO_IMAGENES_S`), y cada llamada espera solo lo que queda. Con menos de
+  30 s por delante no se pide y se sigue con texto. Lo que sobra del límite de
+  240 s del worker es para que el modelo escriba. Si la espera se agota, Nea
+  no sabe qué salió (el CRM puede seguir enviando): no vuelve a pedir en ese
+  turno y contesta con un texto que no dice que llegaron ni que no; el turno
+  termina normal, sin traspaso.
 - En Vocero Cloud no se ofrece (no hay ruta de imágenes en `/api/brains/*`).
 
-Al actualizar: nada que configurar, sin variables nuevas ni migraciones. Ojo:
-el worker del despacho corta cada turno a los 240 s; un envío de imágenes que
-tarde más que eso termina en handoff `error`.
+Al actualizar: nada que configurar, sin variables nuevas ni migraciones.
 
 ### Fork `sramzz/nea-agent` — 2.1.0-fork.3
 
