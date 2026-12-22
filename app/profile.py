@@ -105,6 +105,7 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         if isinstance(r, dict) and r.get("url")
     ]
     recordatorios_activos, recordatorios_antes = recordatorios_del_perfil(payload)
+    imagenes_albumes, imagenes_max = _imagenes(payload.get("imagenes"))
     return BusinessProfile(
         cloud=prof.get("cloud") is True,
         config_version=int(prof.get("configVersion") or 1),
@@ -120,19 +121,19 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         **_ia(payload.get("llm")),
         recordatorios_activos=recordatorios_activos,
         recordatorios_antes=recordatorios_antes,
-        **_imagenes(payload.get("imagenes")),
+        imagenes_albumes=imagenes_albumes,
+        imagenes_max_por_envio=imagenes_max,
     )
 
 
-def _imagenes(valor: Any) -> dict[str, Any]:
+def _imagenes(valor: Any) -> tuple[tuple[dict[str, Any], ...], int]:
     """El bloque `imagenes` del perfil (076), tolerante: lo raro no entra.
 
     Un álbum sin `id` o sin `nombre` no se le enseña al modelo: sin id no hay
     qué pedir, y sin nombre no sabe cuál es.
     """
-    vacio: dict[str, Any] = {"imagenes_albumes": (), "imagenes_max_por_envio": 1}
     if not isinstance(valor, dict) or not isinstance(valor.get("albumes"), list):
-        return vacio
+        return (), 1
     albumes: list[dict[str, Any]] = []
     for a in valor["albumes"]:
         if not isinstance(a, dict):
@@ -151,10 +152,7 @@ def _imagenes(valor: Any) -> dict[str, Any]:
             }
         )
     maximo = valor.get("maxPorEnvio")
-    return {
-        "imagenes_albumes": tuple(albumes),
-        "imagenes_max_por_envio": maximo if isinstance(maximo, int) and maximo >= 1 else 1,
-    }
+    return tuple(albumes), (maximo if isinstance(maximo, int) and maximo >= 1 else 1)
 
 
 def _ia(valor: Any) -> dict[str, str | None]:

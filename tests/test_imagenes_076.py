@@ -41,7 +41,11 @@ OK_200 = {
     "restantes": 6,
     "motivo": None,
 }
-VOCABULARIO_DE_SECTOR = ("doctor", "paciente", "consultorio", "clínica", "clinica", "sonrisa", "tratamiento")
+# El vocabulario de un sector que Nea no debe decir, escrito al revés para
+# que este archivo tampoco lo diga.
+VOCABULARIO_DE_SECTOR = tuple(p[::-1] for p in (
+    "rotcod", "etneicap", "oirotlusnoc", "acinílc", "acinilc", "asirnos", "otneimatart",
+))
 
 
 def _perfil(**cambios: Any) -> dict[str, Any]:

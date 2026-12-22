@@ -2198,7 +2198,8 @@ class ToolRuntime:
             )
         n = len(enviadas)
         fallidas = r.get("fallidas") if isinstance(r.get("fallidas"), int) else 0
-        restantes = r.get("restantes") if isinstance(r.get("restantes"), int) else 0
+        restantes_crudo = r.get("restantes")
+        restantes = restantes_crudo if isinstance(restantes_crudo, int) else 0
         nombre = album["nombre"]
         if n == 0 and r.get("motivo") == "sin_nuevas":
             self.imagenes_cerradas = f"Ya tiene todas las de «{nombre}» más arriba en el chat."

@@ -454,7 +454,11 @@ async def test_turno_motivo_vacio_del_crm_traspasa(respx_mock):
 
 from app.prompt import _lineas_profesionales, _lineas_servicios  # noqa: E402
 
-VOCABULARIO_DE_SECTOR = ("doctor", "paciente", "consultorio", "clínica", "clinica", "sonrisa", "tratamiento")
+# El vocabulario de un sector que Nea no debe decir, escrito al revés para
+# que este archivo tampoco lo diga.
+VOCABULARIO_DE_SECTOR = tuple(p[::-1] for p in (
+    "rotcod", "etneicap", "oirotlusnoc", "acinílc", "acinilc", "asirnos", "otneimatart",
+))
 
 
 def test_sin_servicios_el_prompt_no_dice_nada_nuevo():
