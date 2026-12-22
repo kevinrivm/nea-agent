@@ -92,7 +92,9 @@ _NO_HEREDAR = re.compile(
 # El negocio de la prueba: lo que un dueño llena en Ajustes → Agente y en la
 # base de conocimiento. Sin esto Nea no tendría de qué hablar.
 PERFIL = {
-    "enabled": True,
+    # Se enciende al final de `montar`: el CRM no deja encender el agente si su
+    # cerebro no contesta /health (409 `sin_cerebro`).
+    "enabled": False,
     "name": "Nea",
     "tone": "Cálida, clara y breve; tutea con respeto.",
     "instructions": (
@@ -743,6 +745,9 @@ class Prueba:
         self.proc_nea.arrancar()
         if not hasta(lambda: self.nea.get("/health").status_code == 200, 90, 0.5):
             raise RuntimeError("Nea no respondió /health a tiempo (ver nea.log)")
+        st, cuerpo = self.crm.json("PUT", "/api/agent/profile", cuerpo={"enabled": True})
+        if st != 200:
+            raise RuntimeError(f"encender el agente ({st}): {cuerpo}")
 
     def arrancar_crm(self, calentar: bool = True) -> None:
         assert self.proc_crm is not None

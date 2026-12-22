@@ -197,7 +197,7 @@ horneados para `/health` (`.github/workflows/imagen.yml`). Fija la etiqueta
 exacta, nunca `latest`:
 
 ```bash
-docker pull ghcr.io/kevinrivm/nea-agent:2.0.0
+docker pull ghcr.io/kevinrivm/nea-agent:2.1.0
 ```
 
 La imagen aplica las migraciones al arrancar (`migrations/*.sql`: son
@@ -209,7 +209,7 @@ En Coolify, dentro del proyecto del CRM:
 1. La base: **la misma del CRM** con `DATABASE_SCHEMA=nea` (Nea crea su
    esquema y no toca el del CRM), o un PostgreSQL aparte si lo prefieres (el CI
    prueba contra el 16).
-2. **+ New → Docker Image**: `ghcr.io/kevinrivm/nea-agent`, etiqueta `2.0.0`,
+2. **+ New → Docker Image**: `ghcr.io/kevinrivm/nea-agent`, etiqueta `2.1.0`,
    puerto `8000`. Con la dirección interna en `BRAIN_DISPATCH_URL` no necesita
    dominio público.
 3. Las variables mínimas de abajo, y deploy.
@@ -223,8 +223,8 @@ pueda leerlos.
 sin ellos, `/health` dice `"version": "dev"`:
 
 ```bash
-docker build --build-arg NEA_VERSION=2.0.0 \
-  --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t nea-agent:2.0.0 .
+docker build --build-arg NEA_VERSION=2.1.0 \
+  --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -t nea-agent:2.1.0 .
 ```
 
 O deja que la construya GitHub: con Actions encendido en tu fork, un tag
@@ -254,7 +254,7 @@ funcionando.
 ### 4. Comprobar
 
 - `GET https://nea.tu-dominio.com/health` (o la dirección interna) responde 200
-  con `"version": "2.0.0"`, `"mode": "estándar"` y `webhookDeMeta.ultimoEn` en
+  con `"version": "2.1.0"`, `"mode": "estándar"` y `webhookDeMeta.ultimoEn` en
   `null` (detalle en [`/health`](#health)).
 - Escríbele al negocio desde uno de `ALLOWED_WA_IDS`: tu mensaje aparece en la
   bandeja del CRM y la respuesta de Nea sale desde ahí.
@@ -287,7 +287,7 @@ decide el código: es lo que mira el HEALTHCHECK de la imagen. No lleva
 secretos ni URLs.
 
 ```json
-{"status": "ok", "db": "ok", "version": "2.0.0", "commit": "a1b2c3d",
+{"status": "ok", "db": "ok", "version": "2.1.0", "commit": "a1b2c3d",
  "commitVerified": true, "mode": "estándar", "llm": "crm",
  "webhookDeMeta": {"ultimoEn": null}}
 ```
