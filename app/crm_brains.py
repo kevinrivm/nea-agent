@@ -112,6 +112,8 @@ class BrainsCrmClient(CrmClient):
         # vocero-crm 070 (`recordatoriosAceptados`) es del raíz: aquí manda
         # el `reminderConsent` de la agenda v2.
         self.recordatorios_por_cita = False
+        # vocero-crm 076 (`POST /api/bot/images`) es del raíz: aquí no existe.
+        self.envia_imagenes = False
         # 237: ¿este CRM rechaza el turno superado si se lo pedimos?
         self.supports_superado = False
         # El perfil viaja DENTRO del contexto en esta superficie. Se guarda al
@@ -444,11 +446,17 @@ class BrainsCrmClient(CrmClient):
         per_day: int | None = None,
         days: int | None = None,
         agenda_id: str | None = None,
+        servicio_id: str | None = None,
+        cualquier_profesional: bool = False,
     ) -> dict[str, Any]:
         """Huecos + `query` (hasta dónde llega lo consultado), sin recortar.
 
         `agenda_id` (vocero-cloud 233): los de UN profesional de
         `booking.agendas`. Sin él, los de todos, cada instante una vez.
+
+        `servicio_id` y `cualquier_profesional` son de vocero-crm 075 (el
+        raíz): se aceptan para que el turno no reviente si llegan, y no
+        viajan, porque este CRM no los conoce.
 
         Sin recorte a propósito: con `date` el CRM registra como oferta TODAS
         las horas de ese día, y si Nea se quedara con menos, rechazaría por su

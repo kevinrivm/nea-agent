@@ -22,7 +22,11 @@ cerebro conversacional.
   escriben.
 - **Agenda con validación server-side**: propone horarios reales del
   calendario del CRM (máx. 3) y solo puede reservar un horario que él mismo
-  ofreció — el LLM no puede inventar citas.
+  ofreció — el LLM no puede inventar citas. Si el CRM lo trae, elige
+  el servicio y con quién, y la confirmación dice con quién es, el lugar, su
+  dirección y el mapa.
+- **Manda fotos**: de los álbumes que el negocio cargó en el CRM, cuando sirven
+  a la conversación (el CRM las envía; Nea nunca habla con Meta).
 - **Multimedia**: transcribe notas de voz (Whisper), ve imágenes, extrae texto
   de documentos, entiende ubicaciones y stickers. Lo que no puede abrir, lo
   dice con honestidad.

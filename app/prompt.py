@@ -19,7 +19,12 @@ import json
 from app.profile import BusinessProfile
 from app.recordatorios import MARGEN_DE_PROPUESTA, frase_de_tiempos, vigentes
 from app.state import Conversation, OfferedSlot
-from app.tools import documentos_del_contexto, etapas_siguientes, fuentes_del_contexto
+from app.tools import (
+    documentos_del_contexto,
+    etapas_siguientes,
+    fuentes_del_contexto,
+    servicios_del_contexto,
+)
 
 DEFAULT_TZ = ZoneInfo("America/Mexico_City")
 
@@ -344,6 +349,25 @@ def _lineas_documentos(context: dict | None) -> list[str]:
     ]
 
 
+def _lineas_imagenes(albumes: tuple[dict, ...] | list[dict]) -> list[str]:
+    """vocero-crm 076 — las imágenes de los álbumes del negocio.
+
+    Sin álbumes (herramienta apagada, sin álbumes, un CRM de antes o Vocero
+    Cloud) no se dice nada y el prompt queda idéntico.
+    """
+    if not albumes:
+        return []
+    nombres = ", ".join(f"«{a['nombre']}»" for a in albumes)
+    return [
+        f"- IMÁGENES que puedes mandar por aquí con enviar_imagenes: {nombres}. "
+        "Úsala cuando la persona pide fotos, ejemplos o resultados, o cuando el "
+        "«cuándo» de un álbum lo indica; no mandes imágenes que no vengan al "
+        "caso. Llámala antes de escribir: si salieron, acompáñalas con una línea "
+        "breve, sin describir lo que no ves (solo sabes sus pies). Si en este "
+        "turno no salió ninguna, no digas que mandaste imágenes."
+    ]
+
+
 def _lineas_profesionales(context: dict | None) -> list[str]:
     """vocero-cloud 233 — un número, varios profesionales.
 
@@ -366,17 +390,76 @@ def _lineas_profesionales(context: dict | None) -> list[str]:
     )
     if len(pros) == 1:
         return [f"- Las citas son con {pros[0]['name'].strip()}. Dilo al ofrecer y al confirmar."]
+    if servicios_del_contexto(context):
+        # vocero-crm 075: el CRM elige quién atiende (quien atendió la última
+        # vez, o la regla del negocio) y cada horario lo dice. Preguntar «¿con
+        # quién?» antes de ofrecer solo alarga la conversación.
+        eleccion = (
+            "- No hace falta preguntar con quién antes de ofrecer horarios: sin "
+            "profesional, el negocio elige quién atiende y cada horario dice con "
+            "quién es."
+        )
+    else:
+        eleccion = (
+            "- Antes de ofrecer horarios averigua con quién o para qué es la cita, "
+            "con lo que atiende cada uno. Si ya lo dijo, llama propose_slots con "
+            "profesional. Si le da igual, llama propose_slots sin profesional: cada "
+            "horario dice con quién es. Si no queda claro a cuál le toca, pregúntale; "
+            "NUNCA elijas por él a alguien que no atiende lo que pidió."
+        )
     return [
         f"- PROFESIONALES de este negocio (cada uno con su agenda): {lista}.",
-        "- Antes de ofrecer horarios averigua con quién o para qué es la cita, "
-        "con lo que atiende cada uno. Si ya lo dijo, llama propose_slots con "
-        "profesional. Si le da igual, llama propose_slots sin profesional: cada "
-        "horario dice con quién es. Si no queda claro a cuál le toca, pregúntale; "
-        "NUNCA elijas por él a alguien que no atiende lo que pidió.",
+        eleccion,
         "- Al ofrecer y al confirmar di SIEMPRE con quién es el horario, tal "
         "cual viene en su etiqueta. Si después pide a otro profesional, consulta "
         "de nuevo con ese profesional: los horarios de uno no sirven para otro.",
     ]
+
+
+def _lineas_servicios(context: dict | None) -> list[str]:
+    """vocero-crm 075 — qué se agenda, y cómo elegir servicio y quién atiende.
+
+    Sin `booking.servicios` (un CRM sin la 075, o con el modo de hoy) no se
+    dice nada y el prompt queda idéntico.
+    """
+    servicios = servicios_del_contexto(context)
+    if not servicios:
+        return []
+
+    def _uno(s: dict) -> str:
+        datos = [f"{s['durationMinutes']} min"] if s.get("durationMinutes") else []
+        if s.get("description"):
+            datos.append(s["description"])
+        texto = s["name"] + (f" ({'; '.join(datos)})" if datos else "")
+        if s.get("default"):
+            texto += " [predeterminado]"
+        if not s.get("bookable"):
+            texto += " [lo agenda el equipo]"
+        return texto
+
+    lines = [
+        f"- SERVICIOS que se agendan aquí: {'; '.join(_uno(s) for s in servicios)}.",
+        "- Elige de esa lista el servicio que corresponde a lo que pide la "
+        "persona y pásalo como servicio_id en propose_slots. Si no está claro "
+        "qué necesita, usa el [predeterminado] (o llama sin servicio_id). Un "
+        "servicio [lo agenda el equipo] no se agenda por aquí: no ofrezcas "
+        "horarios; dile que una persona del equipo le escribe para coordinarlo "
+        "y llama handoff.",
+        "- Si la persona pide a alguien por su nombre, llama propose_slots con "
+        "profesional (su nombre, tal cual en la lista de quienes atienden). Si "
+        "quiere algo antes y le da igual quién la atienda, vuelve a consultar "
+        "con cualquier_profesional=true. Nunca inventes un id: solo los de "
+        "estas listas.",
+    ]
+    booking = (context or {}).get("booking") or {}
+    habitual = booking.get("agendaHabitual")
+    nombre = habitual.get("name") if isinstance(habitual, dict) else None
+    if isinstance(nombre, str) and nombre.strip():
+        lines.append(
+            f"- La última vez a esta persona la atendió {nombre.strip()}: sin "
+            "profesional, los horarios salen primero con quien la atendió."
+        )
+    return lines
 
 
 def _booking_lines(booking: object, now: datetime) -> list[str]:
@@ -577,8 +660,12 @@ def build_system_prompt(
     recordatorios: bool = False,
     canal: str | None = None,
     recordatorios_por_whatsapp: tuple[str, ...] = (),
+    albumes: tuple[dict, ...] | list[dict] = (),
 ) -> str:
     """Chasis + perfil del negocio + bloque de contexto vivo de esta conversación.
+
+    `albumes` (vocero-crm 076): de qué álbumes puede mandar imágenes en este
+    turno. Vacía, el prompt no habla de imágenes.
 
     `canal`: por dónde escribe el lead (`conversation.channel` del despacho).
     Sin él —el seguimiento no viene de un despacho— vale el `contact.channel`
@@ -632,6 +719,7 @@ def build_system_prompt(
     if agenda:
         lines.append(f"- Calendario (para la fecha de propose_slots): {calendario(now, tz)}.")
         lines.extend(_lineas_profesionales(context))
+        lines.extend(_lineas_servicios(context))
         if not recordatorios and recordatorios_por_whatsapp:
             lines.append(_linea_recordatorios(recordatorios_por_whatsapp))
         elif not recordatorios:
@@ -648,6 +736,7 @@ def build_system_prompt(
 
     lines.extend(_lineas_fuentes(context))
     lines.extend(_lineas_documentos(context))
+    lines.extend(_lineas_imagenes(albumes))
 
     contact = (context or {}).get("contact") or {}
     lead = (context or {}).get("lead") or {}

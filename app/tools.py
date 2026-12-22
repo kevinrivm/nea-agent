@@ -14,6 +14,8 @@ nunca tumba el turno.
 from __future__ import annotations
 
 import logging
+import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -23,8 +25,10 @@ from app.crm import (
     AgendaUnavailable,
     CrmConflict,
     CrmError,
+    ImagenesError,
     SlotNotOffered,
     SlotTaken,
+    TIEMPO_IMAGENES_S,
 )
 from app.dias import nombra_un_dia
 from app.recordatorios import (
@@ -267,6 +271,78 @@ def profesionales_del_contexto(context: dict[str, Any] | None) -> list[dict[str,
     return out
 
 
+def servicios_del_contexto(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """vocero-crm 075 — `booking.servicios`: qué se puede agendar.
+
+    `[{id, name, description, durationMinutes, bookable, default}]`. Falta
+    (lista vacía) contra un CRM sin la 075 o con el modo de hoy: entonces la
+    herramienta de horarios y el prompt quedan como siempre.
+    """
+    booking = (context or {}).get("booking")
+    crudos = booking.get("servicios") if isinstance(booking, dict) else None
+    if not isinstance(crudos, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for s in crudos:
+        if not isinstance(s, dict):
+            continue
+        id_, name = s.get("id"), s.get("name")
+        if not (isinstance(id_, str) and id_ and isinstance(name, str) and name.strip()):
+            continue
+        desc = s.get("description")
+        minutos = s.get("durationMinutes")
+        out.append(
+            {
+                "id": id_,
+                "name": name.strip(),
+                "description": desc.strip() if isinstance(desc, str) else "",
+                "durationMinutes": minutos if isinstance(minutos, int) and minutos > 0 else None,
+                # Solo un `false` explícito lo saca de la agenda: es lo que
+                # pasa la conversación al equipo.
+                "bookable": s.get("bookable") is not False,
+                "default": s.get("default") is True,
+            }
+        )
+    return out
+
+
+def con_servicios(
+    schemas: list[dict[str, Any]], servicios: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """075 — `propose_slots` con `servicio_id` y `cualquier_profesional`.
+
+    Solo cuando el contexto trae `booking.servicios`; si no, el catálogo es el
+    mismo objeto de siempre. `servicio_id` va con la lista cerrada de ids del
+    contexto: el modelo no tiene de dónde inventar otro.
+    """
+    if not servicios:
+        return schemas
+    import copy
+
+    out = copy.deepcopy(schemas)
+    for tool in out:
+        if tool.get("function", {}).get("name") != "propose_slots":
+            continue
+        props = tool["function"]["parameters"]["properties"]
+        props["servicio_id"] = {
+            "type": "string",
+            "enum": [s["id"] for s in servicios],
+            "description": (
+                "Opcional: el id del servicio de SERVICIOS que corresponde a lo "
+                "que pide la persona. Si no está claro, omítelo: el negocio usa "
+                "el predeterminado."
+            ),
+        }
+        props["cualquier_profesional"] = {
+            "type": "boolean",
+            "description": (
+                "true SOLO si la persona quiere algo antes y le da igual quién "
+                "la atienda. Si no lo dijo, omítelo."
+            ),
+        }
+    return out
+
+
 # vocerocrm-cloud 243 — Fuentes de consulta: el catálogo o la lista de precios
 # del negocio, que no cabe en el conocimiento. El CRM las manda en
 # `sources` del contexto (solo las encendidas); sin ellas la herramienta no
@@ -431,6 +507,81 @@ def con_enviar_documento(
     return schemas + [schema_enviar_documento(documentos)] if documentos else schemas
 
 
+# vocero-crm 076 — Imágenes de los álbumes del negocio. Las envía el CRM
+# (`POST /api/bot/images`); Nea no las ve: solo nombres, «cuándo» y pies. Dos
+# llamadas por turno bastan para «otras dos» tras las primeras.
+MAX_ENVIOS_DE_IMAGENES = 2
+# Todas las esperas de imágenes de un turno caben en `TIEMPO_IMAGENES_S`
+# contados desde que empieza la ronda de herramientas; con menos de esto por
+# delante no se pide (no alcanza ni para una imagen) y se sigue con texto.
+MINIMO_PARA_IMAGENES_S = 30.0
+_reloj = time.monotonic
+
+
+def crm_envia_imagenes(crm: Any) -> bool:
+    """¿Este cliente del CRM sabe enviar imágenes? Nunca revienta.
+
+    El CRM del ensayo revienta con cualquier atributo que no tenga (a
+    propósito); aquí eso solo quiere decir «no».
+    """
+    try:
+        return getattr(crm, "envia_imagenes", False) is True
+    except Exception:
+        return False
+
+
+def schema_enviar_imagenes(albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]], maximo: int) -> dict[str, Any]:
+    lineas = []
+    for a in albumes:
+        linea = f"- {a['id']}: {a['nombre']}"
+        if a.get("cuando"):
+            linea += f" — cuándo: {a['cuando']}"
+        if a.get("cantidad"):
+            linea += f" ({a['cantidad']} imágenes)"
+        lineas.append(linea)
+    return {
+        "type": "function",
+        "function": {
+            "name": "enviar_imagenes",
+            "description": (
+                "Le manda al cliente por WhatsApp imágenes de un álbum del "
+                "negocio. Las elige y las envía el sistema: tú no las ves. Úsala "
+                "cuando el cliente pide fotos, ejemplos o resultados, o cuando el "
+                "«cuándo» de un álbum lo indica; no mandes imágenes que no vengan "
+                "al caso. Llámala ANTES de escribir tu respuesta: las imágenes "
+                "salen primero y tu texto después. Solo si devolvió enviadas "
+                "puedes decir que se las mandaste. Álbumes:\n" + "\n".join(lineas)
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "album_id": {
+                        "type": "string",
+                        "enum": [a["id"] for a in albumes],
+                        "description": "El id del álbum, de la lista",
+                    },
+                    "cantidad": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": maximo,
+                        "description": f"Cuántas imágenes (1 a {maximo}). Si no dijo cuántas, 1 o 2.",
+                    },
+                },
+                "required": ["album_id"],
+            },
+        },
+    }
+
+
+def con_enviar_imagenes(
+    schemas: list[dict[str, Any]],
+    albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    maximo: int = 1,
+) -> list[dict[str, Any]]:
+    """El catálogo del turno más `enviar_imagenes` si hay álbumes que enviar."""
+    return schemas + [schema_enviar_imagenes(albumes, maximo)] if albumes else schemas
+
+
 def _sin_acentos(texto: str) -> str:
     import unicodedata
 
@@ -453,6 +604,19 @@ def resolver_profesional(valor: Any, profesionales: list[dict[str, str]]) -> dic
         return exactos[0]
     parciales = [p for p in profesionales if buscado and buscado in _sin_acentos(p["name"]).replace(".", "")]
     return parciales[0] if len(parciales) == 1 else None
+
+
+def resolver_servicio(valor: Any, servicios: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """075 — el servicio que pidió el modelo: por su id de la lista o por su nombre exacto."""
+    if not isinstance(valor, str) or not valor.strip():
+        return None
+    v = valor.strip()
+    for s in servicios:
+        if s["id"] == v:
+            return s
+    buscado = _sin_acentos(v).strip()
+    exactos = [s for s in servicios if _sin_acentos(s["name"]).strip() == buscado]
+    return exactos[0] if len(exactos) == 1 else None
 
 
 def etapas_siguientes(context: dict[str, Any] | None) -> list[str]:
@@ -531,6 +695,7 @@ CLAVE_DE_HERRAMIENTA = {
     "reschedule_session": "reprogramar",
     "route_out": "salida",
     "handoff": "escalar",
+    "enviar_imagenes": "imagenes",
 }
 
 
@@ -628,25 +793,46 @@ def _parse_utc(value: str) -> datetime | None:
     return dt
 
 
-def _label_of(raw: dict[str, Any], start: datetime) -> str:
+def _nombre_de(valor: Any) -> str | None:
+    """El `name` de un `{id, name}` o `{name, address, mapsUrl}`, o None."""
+    nombre = valor.get("name") if isinstance(valor, dict) else None
+    return nombre.strip() if isinstance(nombre, str) and nombre.strip() else None
+
+
+def _label_of(raw: dict[str, Any], start: datetime, con_lugar: bool = False) -> str:
     """Etiqueta con el día en palabras: "hoy viernes 7 de agosto, 10:30".
 
     La corta del CRM ("vie 7 ago, 10:30") se presta a que el lead entienda
     otro día: basta que conteste "10:30, de mañana" a una oferta de HOY para
     agendar mal. Si el CRM no manda `dayLabel` (respuestas sin reparto, p. ej.
     las alternativas de un slot_taken), se cae a la corta.
+
+    `con_lugar` (075): « en {lugar}» cuando las horas ofrecidas no son todas
+    del mismo lugar; si lo son, nombrarlo en cada una es ruido.
     """
+    # vocero-cloud 233: con varios profesionales, el horario dice con
+    # quién es. Sin esto el lead acepta «el martes a las 10» sin saber
+    # con quién, y se presenta a otra cita.
+    nombre = _nombre_de(raw.get("agenda"))
+    con = f" con {nombre}" if nombre else ""
+    lugar = _nombre_de(raw.get("lugar")) if con_lugar else None
+    en = f" en {lugar}" if lugar else ""
     day_label = str(raw.get("dayLabel") or "").strip()
     time = str(raw.get("time") or "").strip()
     if day_label and time:
-        # vocero-cloud 233: con varios profesionales, el horario dice con
-        # quién es. Sin esto el lead acepta «el martes a las 10» sin saber
-        # con quién, y se presenta a otra consulta.
-        agenda = raw.get("agenda")
-        nombre = agenda.get("name") if isinstance(agenda, dict) else None
-        con = f" con {nombre.strip()}" if isinstance(nombre, str) and nombre.strip() else ""
-        return f"{day_label}, {time}{con}"
-    return str(raw.get("label") or _iso_z(start))
+        return f"{day_label}, {time}{con}{en}"
+    corta = str(raw.get("label") or _iso_z(start))
+    # 075 — las alternativas de un 409 traen la etiqueta corta más `agenda`
+    # y `lugar`. Vocero Cloud ya pone «con …» en la suya: no se repite.
+    if con and nombre and nombre.casefold() in corta.casefold():
+        con = ""
+    return f"{corta}{con}{en}"
+
+
+def _varios_lugares(raw_slots: list[dict[str, Any]]) -> bool:
+    """¿Las horas son de más de un lugar? (075: entonces cada una dice dónde)."""
+    lugares = {_nombre_de(r.get("lugar")) for r in raw_slots if isinstance(r, dict)}
+    return len(lugares) > 1 and any(lugares)
 
 
 def _fecha_pedida(value: Any) -> str | None:
@@ -658,13 +844,78 @@ def _fecha_pedida(value: Any) -> str | None:
         return None
 
 
-def _con_lo_del_modelo(fijo: list[str], texto: str) -> str:
-    """La confirmación fija y, después, lo que el modelo agregó (sin repetirla)."""
+def _con_lo_del_modelo(fijo: list[str], texto: str, ya_dicho: tuple[str, ...] = ()) -> str:
+    """La confirmación fija y, después, lo que el modelo agregó (sin repetirla).
+
+    `ya_dicho` (075): la dirección y el mapa que ya puso la confirmación; la
+    oración del modelo que los repite no sale dos veces.
+    """
     partes = list(fijo)
-    extra = lo_que_agrega(texto)
+    extra = _sin_lo_ya_dicho(lo_que_agrega(texto), ya_dicho)
     if extra:
         partes.append(extra)
     return "\n\n".join(partes)
+
+
+def _sin_lo_ya_dicho(texto: str, ya_dicho: tuple[str, ...]) -> str:
+    claves = [d.casefold() for d in ya_dicho if d and d.strip()]
+    if not texto or not claves:
+        return texto
+    lineas = []
+    for linea in texto.split("\n"):
+        oraciones = re.split(r"(?<=[.!?…])\s+", linea)
+        quedan = [o for o in oraciones if not any(c in o.casefold() for c in claves)]
+        if quedan or not linea.strip():
+            lineas.append(" ".join(quedan))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip()
+
+
+def _aviso_quien_y_donde(quien_y_donde: dict[str, Any]) -> str:
+    """Lo que el modelo no tiene que repetir: ya va en la confirmación fija."""
+    if not quien_y_donde:
+        return ""
+    return (
+        ". Con quién es y el lugar (nombre, dirección y mapa) ya van en la "
+        "confirmación: no los repitas"
+    )
+
+
+def _quien_y_donde(result: dict[str, Any]) -> dict[str, Any]:
+    """075 — `agenda` y `lugar` de la respuesta de reservar o mover; {} sin ellos."""
+    out: dict[str, Any] = {}
+    con = _nombre_de(result.get("agenda"))
+    if con:
+        out["con"] = con
+    lugar = result.get("lugar")
+    nombre = _nombre_de(lugar)
+    if nombre and isinstance(lugar, dict):
+        def _texto(v: Any) -> str | None:
+            return v.strip() if isinstance(v, str) and v.strip() else None
+
+        out["lugar"] = {
+            "name": nombre,
+            "address": _texto(lugar.get("address")),
+            "mapsUrl": _texto(lugar.get("mapsUrl")),
+        }
+    return out
+
+
+def _con_quien(label: str, con: Any) -> str:
+    """La etiqueta con « con {quien}» si todavía no lo dice."""
+    if isinstance(con, str) and con.strip() and con.strip().casefold() not in label.casefold():
+        return f"{label} con {con.strip()}"
+    return label
+
+
+def _parte_del_lugar(lugar: Any) -> tuple[str | None, tuple[str, ...]]:
+    """075 — «Lugar: …» (nombre y dirección) y el mapa; y lo que ya quedó dicho."""
+    if not isinstance(lugar, dict) or not lugar.get("name"):
+        return None, ()
+    nombre, direccion, mapa = lugar["name"], lugar.get("address"), lugar.get("mapsUrl")
+    linea = f"Lugar: {nombre}" + (f", {direccion.rstrip('.')}" if direccion else "") + "."
+    if mapa:
+        linea += f"\nCómo llegar: {mapa}"
+    return linea, tuple(x for x in (direccion, mapa) if x)
 
 
 def _cobertura(query: dict[str, Any] | None) -> dict[str, Any]:
@@ -704,8 +955,14 @@ def _slots_from_payload(
     conversation_id: int,
     raw_slots: list[dict[str, Any]],
     limit: int = MAX_OFFERED,
+    con_lugar: bool | None = None,
 ) -> list[OfferedSlot]:
-    """Convierte slots del CRM ({startUtc,endUtc,label}) a OfferedSlot, tolerante."""
+    """Convierte slots del CRM ({startUtc,endUtc,label}) a OfferedSlot, tolerante.
+
+    `con_lugar` None ⇒ se decide con estas mismas horas (`_varios_lugares`).
+    """
+    if con_lugar is None:
+        con_lugar = _varios_lugares(raw_slots[:limit])
     out: list[OfferedSlot] = []
     for raw in raw_slots[:limit]:
         start = _parse_utc(str(raw.get("startUtc") or ""))
@@ -717,7 +974,7 @@ def _slots_from_payload(
                 conversation_id=conversation_id,
                 start_utc=start,
                 end_utc=end,
-                label=_label_of(raw, start),
+                label=_label_of(raw, start, con_lugar),
             )
         )
     return out
@@ -757,8 +1014,29 @@ class ToolRuntime:
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
+        servicios: list[dict[str, Any]] | None = None,
+        albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
+        imagenes_max: int = 1,
     ) -> None:
         self._ctx = ctx
+        # vocero-crm 076 — de qué álbumes puede mandar imágenes (el perfil, con
+        # la herramienta encendida). Vacía ⇒ la herramienta no existe.
+        self.albumes: tuple[dict[str, Any], ...] = tuple(albumes)
+        self.imagenes_max = max(1, int(imagenes_max or 1))
+        self.imagenes_enviadas = 0
+        self.envios_de_imagenes = 0
+        # Tras un fallo, un tiempo agotado o un «no» del CRM, no se vuelve a
+        # pedir en este turno: aquí queda por qué.
+        self.imagenes_cerradas: str | None = None
+        self._imagenes_mal_formadas = False
+        self._fin_de_imagenes = _reloj() + TIEMPO_IMAGENES_S
+        # vocero-crm 075 — qué se agenda (`booking.servicios`). Vacía ⇒ la
+        # consulta de horarios es la de hoy.
+        self.servicios: list[dict[str, Any]] = list(servicios or [])
+        # Un servicio que agenda el equipo deja aquí el traspaso pendiente;
+        # una consulta con horas lo quita. turn.py lo vuelve handoff si el
+        # modelo no lo hizo, como con las fuentes.
+        self.servicio_del_equipo: str | None = None
         # vocerocrm-cloud 248 — qué PDFs puede mandar (`documents` del contexto).
         self.documentos: list[dict[str, Any]] = list(documentos or [])
         self.documentos_enviados: list[str] = []
@@ -850,6 +1128,8 @@ class ToolRuntime:
                 return await self._consultar_fuente(args)
             if name == "enviar_documento" and self.documentos:
                 return await self._enviar_documento(args)
+            if name == "enviar_imagenes" and self.albumes:
+                return await self._enviar_imagenes(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -901,6 +1181,18 @@ class ToolRuntime:
                 "detalle": "usa el nombre o el id de uno de estos, o llama sin profesional para ver a todos",
                 "profesionales": [{"id": p["id"], "nombre": p["name"]} for p in self.profesionales],
             }
+        # 075 — Sin `booking.servicios` estos argumentos no existen para el
+        # modelo; si aun así llegan, no viajan: la consulta es la de hoy.
+        servicio = resolver_servicio(args.get("servicio_id"), self.servicios) if self.servicios else None
+        if self.servicios and args.get("servicio_id") and servicio is None:
+            return {
+                "ok": False,
+                "error": "servicio_desconocido",
+                "detalle": "usa el id de uno de estos servicios, o llama sin servicio_id (el negocio usa el predeterminado); no inventes ids",
+                "servicios": self._servicios_para_llm(self.servicios),
+            }
+        if servicio is not None and not servicio["bookable"]:
+            return self._servicio_del_equipo(servicio["name"])
         fecha_ignorada: str | None = None
         if (
             fecha
@@ -917,6 +1209,10 @@ class ToolRuntime:
         # La conversación va SIEMPRE: es contra ella que el CRM registra la
         # oferta, y sin ella no hay nada reservable después.
         agenda: dict[str, Any] = {"agenda_id": profesional["id"]} if profesional else {}
+        if servicio is not None:
+            agenda["servicio_id"] = servicio["id"]
+        if self.servicios and args.get("cualquier_profesional") is True:
+            agenda["cualquier_profesional"] = True
         try:
             consulta = await self._ctx.crm.consultar_huecos(
                 self._crm_conv_id,
@@ -929,6 +1225,13 @@ class ToolRuntime:
         except AgendaUnavailable:
             return self._sin_agenda()
         query = consulta.get("query") if isinstance(consulta.get("query"), dict) else None
+        motivo_vacio = query.get("motivoVacio") if query else None
+        if motivo_vacio and not consulta["slots"]:
+            # 075 — Una lista vacía que no es «agenda llena». La oferta
+            # vigente no se toca: el CRM tampoco la tocó.
+            return self._motivo_vacio(str(motivo_vacio), profesional, servicio)
+        if consulta["slots"]:
+            self.servicio_del_equipo = None
         if fecha:
             return await self._huecos_del_dia(fecha, consulta["slots"], query, agenda)
 
@@ -957,6 +1260,62 @@ class ToolRuntime:
                 "por hoy si hay. " + resultado["instrucciones"]
             )
         return resultado
+
+    @staticmethod
+    def _servicios_para_llm(servicios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"id": s["id"], "nombre": s["name"]} for s in servicios]
+
+    def _servicio_del_equipo(self, nombre: str | None = None) -> dict[str, Any]:
+        """075 — Ese servicio lo agenda el equipo: traspaso, sin horarios."""
+        self.servicio_del_equipo = "modelo"
+        que = f"«{nombre}»" if nombre else "ese servicio"
+        return {
+            "ok": False,
+            "error": "servicio_solo_personal",
+            "detalle": (
+                f"{que} no se agenda por aquí: lo coordina el equipo. NO ofrezcas "
+                "horarios ni prometas una cita. Dile que una persona del equipo "
+                "le escribe para coordinarlo y llama handoff."
+            ),
+        }
+
+    def _motivo_vacio(
+        self,
+        motivo: str,
+        profesional: dict[str, str] | None,
+        servicio: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """075 — `query.motivoVacio`: por qué no vino ninguna hora."""
+        logger.info("tools: propose_slots sin horas — motivoVacio=%s", motivo)
+        if motivo == "servicio_solo_personal":
+            return self._servicio_del_equipo(servicio["name"] if servicio else None)
+        if motivo == "profesional_no_apto":
+            quien = profesional["name"] if profesional else "esa persona"
+            return {
+                "ok": False,
+                "error": "profesional_no_apto",
+                "detalle": (
+                    f"{quien} no atiende ese servicio (o ya no atiende aquí). "
+                    "Díselo con naturalidad y, si quiere, vuelve a llamar "
+                    "propose_slots sin profesional para ofrecerle con quién sí."
+                ),
+            }
+        if motivo == "servicio_invalido":
+            return {
+                "ok": False,
+                "error": "servicio_invalido",
+                "detalle": (
+                    "ese servicio ya no está disponible. Usa solo un servicio_id "
+                    "de esta lista, o llama sin servicio_id (el negocio usa el "
+                    "predeterminado). No inventes ids."
+                ),
+                "servicios": self._servicios_para_llm([s for s in self.servicios if s["bookable"]]),
+            }
+        return {
+            "ok": False,
+            "error": "sin_disponibilidad",
+            "detalle": "no hay horarios abiertos; ofrece handoff para coordinar directo",
+        }
 
     async def _huecos_del_dia(
         self,
@@ -1103,8 +1462,9 @@ class ToolRuntime:
         tz = self._tz
         del_dia: list[OfferedSlot] = []
         otros: list[OfferedSlot] = []
+        con_lugar = _varios_lugares(raw[:MAX_OFFERED])
         for crudo in raw[:MAX_OFFERED]:
-            convertido = _slots_from_payload(self._conv.id, [crudo])
+            convertido = _slots_from_payload(self._conv.id, [crudo], con_lugar=con_lugar)
             if not convertido:
                 continue
             slot = convertido[0]
@@ -1379,6 +1739,7 @@ class ToolRuntime:
             [] if rechaza_recordatorios
             else vigentes(self.recordatorios, chosen.start_utc, datetime.now(timezone.utc))
         )
+        quien_y_donde = _quien_y_donde(result)
         self.booking_confirmation = {
             "label": chosen.label or result.get("label"),
             "meeting_url": meeting_url,
@@ -1386,6 +1747,7 @@ class ToolRuntime:
             "reminder_consent": bool(result.get("reminderConsent", False)),
             "recordatorios": tiempos,
             "recordatorios_rechazados": rechaza_recordatorios,
+            **quien_y_donde,
         }
         try:
             await self._ctx.crm.put_ficha(
@@ -1406,12 +1768,14 @@ class ToolRuntime:
                 if tiempos
                 else {}
             ),
+            **quien_y_donde,
             "instrucciones": (
                 "confirma el día COMPLETO y la hora tal cual dice label, "
                 "comparte meeting_url si viene y menciona lo que el negocio "
                 "pida para llegar preparado. Si enlace_pendiente es true, la "
                 "cita SÍ quedó: di que el enlace le llega por aquí en un "
                 "momento, no prometas uno que no tienes"
+                + _aviso_quien_y_donde(quien_y_donde)
             ),
         }
 
@@ -1487,19 +1851,28 @@ class ToolRuntime:
             # CRM conserva al mover el «no los quiero» de cuando se agendó y
             # Nea no lo ve. En la autoprueba el modelo los prometía al mover.
             movida = self.movida_confirmacion
-            partes = [f"Listo, tu cita quedó movida para {movida.get('label') or 'el nuevo horario'}."]
+            nuevo = _con_quien(movida.get("label") or "el nuevo horario", movida.get("con"))
+            partes = [f"Listo, tu cita quedó movida para {nuevo}."]
+            lugar, dicho = _parte_del_lugar(movida.get("lugar"))
+            if lugar:
+                partes.append(lugar)
             if movida.get("meeting_url"):
                 partes.append(f"Enlace de la reunión: {movida['meeting_url']}")
             elif movida.get("link_pending"):
                 partes.append("El enlace de la videollamada te llegará por aquí en un momento.")
-            return _con_lo_del_modelo(partes, text)
+            return _con_lo_del_modelo(partes, text, dicho)
         if not data:
             if self.aviso_de_recordatorios and "recordatorio" not in text.lower():
                 # El gate pidió el aviso y el modelo no lo escribió: va igual.
                 return f"{text.rstrip()}\n\n{self.aviso_de_recordatorios}"
             return text
-        label = data.get("label") or "el horario acordado"
+        label = _con_quien(data.get("label") or "el horario acordado", data.get("con"))
         parts = [f"Listo, tu cita quedó confirmada para {label}."]
+        # 075 — Dónde: el nombre del lugar, su dirección y el mapa, si el CRM
+        # los mandó al reservar. Sin `lugar`, el mensaje es el de siempre.
+        lugar, dicho = _parte_del_lugar(data.get("lugar"))
+        if lugar:
+            parts.append(lugar)
         if data.get("meeting_url"):
             parts.append(f"Enlace de la reunión: {data['meeting_url']}")
         elif data.get("link_pending"):
@@ -1512,7 +1885,7 @@ class ToolRuntime:
         )
         if linea:
             parts.append(linea)
-        return _con_lo_del_modelo(parts, text)
+        return _con_lo_del_modelo(parts, text, dicho)
 
     async def _mover_en_vez_de_reservar(
         self, chosen: OfferedSlot, payload: dict[str, Any]
@@ -1607,22 +1980,26 @@ class ToolRuntime:
             raise
         await self._ctx.store.clear_offered_slots(self._conv.id)
         self.booked = True
+        quien_y_donde = _quien_y_donde(result)
         if self._crm_raiz():
             meeting_url, link_pending = _meeting(result)
             self.movida_confirmacion = {
                 "label": chosen.label or result.get("label"),
                 "meeting_url": meeting_url,
                 "link_pending": link_pending,
+                **quien_y_donde,
             }
         return {
             "ok": True,
             "label": chosen.label or result.get("label"),
             "meeting_url": _meeting(result)[0],
             "enlace_pendiente": _meeting(result)[1],
+            **quien_y_donde,
             "instrucciones": (
                 "confirma que quedó movida, con el día COMPLETO y la hora tal "
                 "cual dice label; el link de la videollamada sigue siendo el "
                 "mismo salvo que aquí venga otro. No hables de recordatorios"
+                + _aviso_quien_y_donde(quien_y_donde)
             ),
         }
 
@@ -1764,6 +2141,196 @@ class ToolRuntime:
             "enviado": doc["name"],
             "nota": "ya le llegó el PDF; en tu mensaje preséntalo en una frase, sin enlaces",
         }
+
+    def _cerrar_imagenes(self, detalle: str) -> dict[str, Any]:
+        self.imagenes_cerradas = detalle
+        return {"ok": False, "error": "imagenes_no_disponibles", "detalle": detalle}
+
+    async def _enviar_imagenes(self, args: dict[str, Any]) -> dict[str, Any]:
+        """vocero-crm 076 — `POST /api/bot/images`: el CRM envía, Nea acompaña.
+
+        Las imágenes salen ANTES del texto del turno. Lo que vuelve le dice al
+        modelo qué salió (con sus pies) para que lo acompañe con una línea
+        breve, sin describir lo que no ve. Ningún fallo tumba el turno: todo
+        termina en una indicación para seguir con texto, y tras uno no se
+        vuelve a pedir en el mismo turno (pudo haber salido algo).
+        """
+        if self.imagenes_cerradas:
+            return {
+                "ok": False,
+                "error": "imagenes_no_disponibles",
+                "detalle": "No vuelvas a pedir imágenes en este turno. " + self.imagenes_cerradas,
+            }
+        album = next(
+            (a for a in self.albumes if a["id"] == str(args.get("album_id") or "").strip()), None
+        )
+        if album is None:
+            return {
+                "ok": False,
+                "error": "album_desconocido",
+                "detalle": "usa el id de uno de estos álbumes; no inventes ids",
+                "albumes": [{"id": a["id"], "nombre": a["nombre"]} for a in self.albumes],
+            }
+        if self.envios_de_imagenes >= MAX_ENVIOS_DE_IMAGENES:
+            return {
+                "ok": False,
+                "error": "limite_de_envios",
+                "detalle": "ya mandaste imágenes en este turno; sigue con texto",
+            }
+        try:
+            cantidad = int(args.get("cantidad") or 1)
+        except (TypeError, ValueError):
+            cantidad = 1
+        cantidad = min(max(cantidad, 1), self.imagenes_max)
+        queda = self._fin_de_imagenes - _reloj()
+        if queda < MINIMO_PARA_IMAGENES_S:
+            logger.warning("enviar_imagenes %s: no queda tiempo en el turno (%.0f s)", album["id"], queda)
+            return self._cerrar_imagenes(
+                "No queda tiempo en este turno para mandar imágenes: sigue con "
+                "texto. NO digas que las mandaste."
+            )
+        self.envios_de_imagenes += 1
+        try:
+            r = await self._ctx.crm.enviar_imagenes(
+                self._crm_conv_id, album["id"], cantidad, timeout=queda
+            )
+        except ImagenesError as exc:
+            logger.warning("enviar_imagenes %s: el CRM no envió (%s %s)", album["id"], exc.status, exc.code)
+            return self._error_de_imagenes(exc)
+        except Exception as exc:  # tiempo agotado, red, 5xx, lo inesperado
+            logger.warning("enviar_imagenes %s: no se sabe qué salió: %s", album["id"], exc)
+            return self._cerrar_imagenes(
+                "No sé si las imágenes salieron: el envío no terminó a tiempo. NO "
+                "digas que las mandaste ni que no llegaron; sigue con texto."
+            )
+        return self._resultado_de_imagenes(r if isinstance(r, dict) else {}, album)
+
+    def _resultado_de_imagenes(self, r: dict[str, Any], album: dict[str, Any]) -> dict[str, Any]:
+        enviadas = r.get("enviadas")
+        if not isinstance(enviadas, list):
+            logger.warning("enviar_imagenes %s: respuesta sin `enviadas`", album["id"])
+            return self._cerrar_imagenes(
+                "No sé si las imágenes salieron. NO digas que las mandaste ni que "
+                "no llegaron; sigue con texto."
+            )
+        n = len(enviadas)
+        fallidas = r.get("fallidas") if isinstance(r.get("fallidas"), int) else 0
+        restantes_crudo = r.get("restantes")
+        restantes = restantes_crudo if isinstance(restantes_crudo, int) else 0
+        nombre = album["nombre"]
+        if n == 0 and r.get("motivo") == "sin_nuevas":
+            self.imagenes_cerradas = f"Ya tiene todas las de «{nombre}» más arriba en el chat."
+            return {
+                "ok": True,
+                "enviadas": 0,
+                "motivo": "sin_nuevas",
+                "instrucciones": (
+                    f"No salió ninguna: ya le enviaste antes todas las de «{nombre}». "
+                    "Dile que ya las tiene más arriba en el chat. No las vuelvas a pedir."
+                ),
+            }
+        if n == 0:
+            return self._cerrar_imagenes(
+                "No salió ninguna imagen por un problema del sistema. NO digas que "
+                "las mandaste; sigue con texto."
+            )
+        self.imagenes_enviadas += n
+        pies = [
+            e["pie"].strip()
+            for e in enviadas
+            if isinstance(e, dict) and isinstance(e.get("pie"), str) and e["pie"].strip()
+        ]
+        llegaron = "Ya le llegó 1 imagen" if n == 1 else f"Ya le llegaron {n} imágenes"
+        instrucciones = (
+            f"{llegaron} de «{nombre}», ANTES de tu mensaje. Acompáñalas con una "
+            "línea breve (por ejemplo «Te envío dos ejemplos»), sin describir lo "
+            "que no ves: solo puedes apoyarte en los pies."
+        )
+        if fallidas:
+            # Tras un fallo el CRM deja de enviar; la que quedó en duda pudo
+            # haber llegado. No se insiste en este turno.
+            self.imagenes_cerradas = "Las que no salieron no se vuelven a pedir en este turno."
+            instrucciones += (
+                (" Otra no se pudo confirmar" if fallidas == 1 else f" Otras {fallidas} no se pudieron confirmar")
+                + (": habla solo de la que llegó" if n == 1 else f": habla solo de las {n} que llegaron")
+                + " y no prometas más en este turno."
+            )
+        elif restantes > 0:
+            instrucciones += f" Quedan {restantes} más en ese álbum: si viene al caso, puedes ofrecerle más."
+        return {
+            "ok": True,
+            "enviadas": n,
+            "album": nombre,
+            "pies": pies,
+            "restantes": restantes,
+            "instrucciones": instrucciones,
+        }
+
+    def _error_de_imagenes(self, exc: ImagenesError) -> dict[str, Any]:
+        """Cada código del contrato (076, § 1.2), en una indicación para el modelo."""
+        del_crm = f" (el sistema dice: «{exc.message}»)" if exc.message else ""
+        code = exc.code
+        if code in ("album_no_encontrado", "herramienta_apagada"):
+            # El perfil que se leyó ya no vale: el próximo turno lo relee.
+            perfil = getattr(self._ctx, "profile", None)
+            invalidar = getattr(perfil, "invalidar", None)
+            if callable(invalidar):
+                invalidar()
+            if code == "album_no_encontrado":
+                detalle = (
+                    "Ese álbum ya no existe o está en pausa: no lo vuelvas a pedir "
+                    "ni inventes otro id. Sigue con texto, sin decir que mandaste "
+                    "imágenes."
+                )
+            else:
+                detalle = (
+                    "Enviar imágenes está apagado en este negocio: no ofrezcas "
+                    "imágenes y sigue con texto."
+                )
+        elif code == "limite_imagenes":
+            detalle = (
+                "Ya se le mandaron muchas imágenes hoy y por ahora no salen más. "
+                "Díselo con tus palabras y ofrécele seguir con texto."
+            )
+        elif code == "album_vacio":
+            detalle = (
+                "Ese álbum no tiene imágenes: dile con tus palabras que de eso no "
+                "tienes fotos para mandarle y sigue con texto."
+            )
+        elif code == "canal_sin_imagenes":
+            detalle = (
+                "Por este canal no se pueden mandar imágenes: díselo con tus "
+                "palabras y sigue con texto."
+            )
+        elif code == "ai_paused":
+            detalle = (
+                "Una persona del equipo ya tomó la conversación: no insistas con "
+                "las imágenes."
+            )
+        elif code == "meta_unavailable":
+            detalle = (
+                "WhatsApp no confirmó el envío: la imagen pudo haber llegado o no. "
+                "NO digas que llegó ni que no llegó, y no la vuelvas a pedir. "
+                "Sigue con texto."
+            )
+        elif code == "invalid_body" and not self._imagenes_mal_formadas:
+            self._imagenes_mal_formadas = True
+            self.envios_de_imagenes -= 1  # el reintento corregido no cuenta
+            return {
+                "ok": False,
+                "error": "invalid_body",
+                "detalle": (
+                    "La petición salió mal formada" + del_crm + ". Corrige album_id "
+                    "(de la lista) y cantidad, y reintenta UNA vez."
+                ),
+            }
+        else:
+            detalle = (
+                "No salió ninguna imagen. NO digas que las mandaste; sigue con texto."
+            )
+        resultado = self._cerrar_imagenes(detalle + del_crm)
+        resultado["error"] = code
+        return resultado
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
         """Anota el traspaso; se ejecuta después de la despedida.

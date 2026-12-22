@@ -59,6 +59,10 @@ from app.tools import (
     con_enviar_documento,
     documentos_del_contexto,
     con_consultar_fuente,
+    con_enviar_imagenes,
+    con_servicios,
+    crm_envia_imagenes,
+    servicios_del_contexto,
     solo_encendidas,
     tool_schemas,
 )
@@ -507,6 +511,10 @@ async def _responder(
     # lead. Vacía (CRM sin el campo, apagados, dado de baja, otro canal, la
     # agenda v2 de cloud) ⇒ el prompt y la confirmación callan sobre ellos.
     recordatorios = prometibles(ctx.crm, profile, context, canal) if ctx.agenda_enabled else ()
+    # vocero-crm 076 — Imágenes de los álbumes: con la herramienta encendida en
+    # el perfil, algún álbum y un CRM que sepa enviarlas. Si no, ni la
+    # herramienta ni el prompt hablan de imágenes.
+    albumes = profile.albumes if crm_envia_imagenes(ctx.crm) else ()
     system = build_system_prompt(
         profile=profile,
         context=context,
@@ -518,6 +526,7 @@ async def _responder(
         recordatorios=bool(getattr(ctx.crm, "supports_agenda_v2", False)),
         canal=canal,
         recordatorios_por_whatsapp=recordatorios,
+        albumes=albumes,
     )
     if turno.atencion_humana:
         # vocerocrm-cloud 238: vuelve tras una persona del equipo. Sin el campo
@@ -600,6 +609,9 @@ async def _responder(
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
         documentos=documentos_del_contexto(context),
+        servicios=servicios_del_contexto(context),
+        albumes=albumes,
+        imagenes_max=profile.imagenes_max_por_envio,
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -731,6 +743,12 @@ async def _responder(
     if runtime.handoff_reason is None and pide_equipo:
         logger.info("turno %s: la fuente no resolvió — traspaso por regla del negocio", crm_conv_id)
         runtime.handoff_reason = pide_equipo
+    # vocero-crm 075: ese servicio lo agenda el equipo. El traspaso sucede
+    # aunque el modelo no lo haya llamado: es una regla del negocio.
+    del_equipo = getattr(runtime, "servicio_del_equipo", None)
+    if runtime.handoff_reason is None and del_equipo:
+        logger.info("turno %s: el servicio lo agenda el equipo — traspaso", crm_conv_id)
+        runtime.handoff_reason = del_equipo
 
     # --- Enviar la respuesta (SIEMPRE vía el CRM, nunca Meta directo) -----
     # WhatsApp no pinta Markdown: se convierte aquí, y lo que se guarda en el
@@ -1100,6 +1118,9 @@ def _documento_no_enviado(texto: str | None, runtime: Any) -> bool:
         return False
     if getattr(runtime, "documentos_enviados", None):
         return False
+    # vocero-crm 076: «te las envié» tras mandar imágenes no habla de un PDF.
+    if getattr(runtime, "imagenes_enviadas", 0):
+        return False
     return afirma_documento_enviado(texto)
 
 
@@ -1176,24 +1197,29 @@ async def _tool_loop(
     con el resultado de la herramienta, que es lo que siempre hizo bien.
     """
     for _ in range(MAX_TOOL_ROUNDS):
-        reply = await ctx.llm.complete(
-            messages,
-            tools=con_enviar_documento(con_consultar_fuente(
+        tools = (
+            con_enviar_documento(con_consultar_fuente(
                 solo_encendidas(
                     con_mover_etapa(
-                        tool_schemas(
-                            ctx.agenda_enabled,
-                            bool(getattr(ctx.crm, "supports_agenda_v2", False)),
-                            bool(getattr(ctx.crm, "supports_coordination", False)),
-                            bool(getattr(runtime, "recordatorios", ())),
+                        con_servicios(
+                            tool_schemas(
+                                ctx.agenda_enabled,
+                                bool(getattr(ctx.crm, "supports_agenda_v2", False)),
+                                bool(getattr(ctx.crm, "supports_coordination", False)),
+                                bool(getattr(runtime, "recordatorios", ())),
+                            ),
+                            getattr(runtime, "servicios", []),
                         ),
                         getattr(runtime, "etapas", []),
                     ),
                     getattr(runtime, "_profile", None),
                 ),
                 getattr(runtime, "fuentes", []),
-            ), getattr(runtime, "documentos", [])),
+            ), getattr(runtime, "documentos", []))
         )
+        if getattr(runtime, "albumes", ()):
+            tools = con_enviar_imagenes(tools, runtime.albumes, getattr(runtime, "imagenes_max", 1))
+        reply = await ctx.llm.complete(messages, tools=tools)
         if not reply.tool_calls:
             # Turno de puro texto. Vacío es "" (el modelo no escribió nada);
             # None queda para las rondas agotadas, que es otro fallo.
