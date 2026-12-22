@@ -2222,19 +2222,20 @@ class ToolRuntime:
             for e in enviadas
             if isinstance(e, dict) and isinstance(e.get("pie"), str) and e["pie"].strip()
         ]
+        llegaron = "Ya le llegó 1 imagen" if n == 1 else f"Ya le llegaron {n} imágenes"
         instrucciones = (
-            f"Ya le llegaron {n} imagen{'es' if n != 1 else ''} de «{nombre}», ANTES de "
-            "tu mensaje. Acompáñalas con una línea breve (por ejemplo «Te envío "
-            "dos ejemplos»), sin describir lo que no ves: solo puedes apoyarte en "
-            "los pies."
+            f"{llegaron} de «{nombre}», ANTES de tu mensaje. Acompáñalas con una "
+            "línea breve (por ejemplo «Te envío dos ejemplos»), sin describir lo "
+            "que no ves: solo puedes apoyarte en los pies."
         )
         if fallidas:
             # Tras un fallo el CRM deja de enviar; la que quedó en duda pudo
             # haber llegado. No se insiste en este turno.
             self.imagenes_cerradas = "Las que no salieron no se vuelven a pedir en este turno."
             instrucciones += (
-                f" Otra{'s' if fallidas != 1 else ''} {fallidas} no se pudo confirmar: "
-                f"habla solo de las {n} que llegaron y no prometas más en este turno."
+                (" Otra no se pudo confirmar" if fallidas == 1 else f" Otras {fallidas} no se pudieron confirmar")
+                + (": habla solo de la que llegó" if n == 1 else f": habla solo de las {n} que llegaron")
+                + " y no prometas más en este turno."
             )
         elif restantes > 0:
             instrucciones += f" Quedan {restantes} más en ese álbum: si viene al caso, puedes ofrecerle más."
