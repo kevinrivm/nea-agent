@@ -413,6 +413,7 @@ async def test_turno_con_la_075_describe_los_servicios(respx_mock):
     await _turno(ctx, "hola")
     props = _propose(ctx.llm.calls[0]["tools"])["function"]["parameters"]["properties"]
     assert props["servicio_id"]["enum"] == ["srv_v1", "srv_l2", "srv_e3"]
+    assert "SERVICIOS que se agendan aquí" in ctx.llm.calls[0]["messages"][0]["content"]
 
 
 async def test_turno_servicio_del_equipo_traspasa_aunque_el_modelo_no_llame_handoff(respx_mock):
@@ -447,3 +448,47 @@ async def test_turno_motivo_vacio_del_crm_traspasa(respx_mock):
     await _turno(ctx, "quiero una cita")
     assert rutas["availability"].called
     assert rutas["handoff"].called
+
+
+# --- 4. Contexto para el modelo ------------------------------------------------
+
+from app.prompt import _lineas_profesionales, _lineas_servicios  # noqa: E402
+
+VOCABULARIO_DE_SECTOR = ("doctor", "paciente", "consultorio", "clínica", "clinica", "sonrisa", "tratamiento")
+
+
+def test_sin_servicios_el_prompt_no_dice_nada_nuevo():
+    assert _lineas_servicios({"booking": {"timezone": "UTC", "agendas": AGENDAS}}) == []
+    assert _lineas_servicios(None) == []
+    # Sin la 075, las líneas de profesionales son las de siempre (cloud 233).
+    hoy = " ".join(_lineas_profesionales({"booking": {"agendas": AGENDAS}}))
+    assert "averigua con quién o para qué" in hoy
+
+
+def test_con_servicios_el_prompt_los_lista_con_sus_reglas():
+    lineas = " ".join(_lineas_servicios(CONTEXTO_075))
+    assert "Primera visita (30 min; Cuando no está claro qué necesita.) [predeterminado]" in lineas
+    assert "Sesión larga (90 min)" in lineas
+    assert "Procedimiento especial (120 min) [lo agenda el equipo]" in lineas
+    assert "servicio_id" in lineas and "handoff" in lineas
+    assert "cualquier_profesional=true" in lineas
+    assert "Nunca inventes un id" in lineas
+    assert "la atendió Ana Ruiz" in lineas
+
+
+def test_con_servicios_no_pregunta_con_quien_antes_de_ofrecer():
+    lineas = " ".join(_lineas_profesionales(CONTEXTO_075))
+    assert "averigua con quién" not in lineas
+    assert "No hace falta preguntar con quién" in lineas
+
+
+def test_sin_agenda_habitual_no_la_nombra():
+    sin = copy.deepcopy(CONTEXTO_075)
+    sin["booking"]["agendaHabitual"] = None
+    assert "la atendió" not in " ".join(_lineas_servicios(sin))
+
+
+def test_el_texto_nuevo_no_usa_vocabulario_de_un_sector():
+    texto = " ".join(_lineas_servicios(CONTEXTO_075) + _lineas_profesionales(CONTEXTO_075)).casefold()
+    # Los nombres y descripciones son DATOS del CRM; aquí son neutros.
+    assert not [p for p in VOCABULARIO_DE_SECTOR if p in texto]
