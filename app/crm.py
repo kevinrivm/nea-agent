@@ -97,9 +97,11 @@ class SlotNotOffered(ConflictWithSlots):
 
 # vocero-crm 076 — `POST /api/bot/images` puede tardar: cada imagen espera
 # hasta 75 s a WhatsApp (60 s la subida, 15 s el envío) y con tres son unos
-# 3 min 45 s. Cortar antes deja a Nea sin saber qué salió; el contrato pide al
-# menos 4 minutos.
-TIEMPO_IMAGENES_S = 250.0
+# 3 min 45 s. Pero el worker del despacho corta el turno a los 240 s, y un
+# fallo de esta herramienta nunca tumba el turno: la espera es este tope, y
+# lo que queda (dos llamadas al modelo de 45 s y el envío) es para el texto.
+# Si se agota, Nea no sabe qué salió y sigue con texto neutro.
+TIEMPO_IMAGENES_S = 140.0
 
 
 class ImagenesError(CrmError):
@@ -497,21 +499,26 @@ class CrmClient:
         return data
 
     async def enviar_imagenes(
-        self, conversation_id: str, album_id: str, cantidad: int
+        self,
+        conversation_id: str,
+        album_id: str,
+        cantidad: int,
+        timeout: float = TIEMPO_IMAGENES_S,
     ) -> dict[str, Any]:
         """076 — El CRM envía `cantidad` imágenes del álbum a la conversación.
 
         200 → `{enviadas: [{imagenId, messageId, pie}], fallidas, restantes,
         motivo}` (en cuanto sale una, es 200). Lo demás sube como
         `ImagenesError` con el código del CRM; un 5xx sin sobre o la red caída,
-        como `CrmUnreachable`. Tiempo límite propio (`TIEMPO_IMAGENES_S`):
-        quien llama no sabe qué salió si se corta, y no debe volver a pedir.
+        como `CrmUnreachable`. Espera `timeout` (como mucho
+        `TIEMPO_IMAGENES_S`, lo que le queda al turno): quien llama no sabe qué
+        salió si se corta, y no debe volver a pedir.
         """
         resp = await self._request(
             "POST",
             "/api/bot/images",
             json={"conversationId": conversation_id, "albumId": album_id, "cantidad": cantidad},
-            timeout=TIEMPO_IMAGENES_S,
+            timeout=min(timeout, TIEMPO_IMAGENES_S),
         )
         payload = _payload(resp)
         if resp.status_code == 200:

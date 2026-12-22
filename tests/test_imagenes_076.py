@@ -20,7 +20,8 @@ from app.llm import LlmReply, ToolCall
 from app.main import create_app
 from app.profile import BusinessProfile, ProfileProvider, profile_from_payload
 from app.prompt import _lineas_imagenes
-from app.tools import ToolRuntime, con_enviar_imagenes, crm_envia_imagenes, tool_schemas
+import app.tools as tools_mod
+from app.tools import MINIMO_PARA_IMAGENES_S, ToolRuntime, con_enviar_imagenes, crm_envia_imagenes, tool_schemas
 from tests.conftest import CRM_CONV_ID, CRM_URL, IDENTITY, despachar, make_ctx, mock_crm_basics
 
 ALBUMES = [
@@ -118,14 +119,22 @@ def _ruta(respx_mock, **kw):
     return respx_mock.post(f"{CRM_URL}/api/bot/images").mock(**kw)
 
 
-async def test_el_cliente_manda_el_cuerpo_del_contrato_con_tiempo_de_cuatro_minutos(crm, respx_mock):
+async def test_el_cliente_manda_el_cuerpo_del_contrato_con_una_espera_que_cabe_en_el_turno(crm, respx_mock):
     ruta = _ruta(respx_mock, return_value=httpx.Response(200, json=OK_200))
     r = await crm.enviar_imagenes(CRM_CONV_ID, "alb_a1", 2)
     assert r == OK_200
     pedido = ruta.calls.last.request
     assert json.loads(pedido.content) == {"conversationId": CRM_CONV_ID, "albumId": "alb_a1", "cantidad": 2}
-    assert TIEMPO_IMAGENES_S >= 240
+    # El worker del despacho corta el turno a los 240 s: la espera deja margen
+    # para que el modelo escriba el texto final.
+    assert TIEMPO_IMAGENES_S <= 150
     assert pedido.extensions["timeout"]["read"] == TIEMPO_IMAGENES_S
+
+
+async def test_el_cliente_espera_lo_que_le_dicen(crm, respx_mock):
+    ruta = _ruta(respx_mock, return_value=httpx.Response(200, json=OK_200))
+    await crm.enviar_imagenes(CRM_CONV_ID, "alb_a1", 1, timeout=42.0)
+    assert ruta.calls.last.request.extensions["timeout"]["read"] == 42.0
 
 
 @pytest.mark.parametrize(
@@ -210,9 +219,13 @@ class _CrmDeImagenes:
     def __init__(self, *respuestas: Any) -> None:
         self.respuestas = list(respuestas)
         self.pedidas: list[tuple[str, int]] = []
+        self.esperas: list[float | None] = []
 
-    async def enviar_imagenes(self, conversation_id: str, album_id: str, cantidad: int) -> Any:
+    async def enviar_imagenes(
+        self, conversation_id: str, album_id: str, cantidad: int, timeout: float | None = None
+    ) -> Any:
         self.pedidas.append((album_id, cantidad))
+        self.esperas.append(timeout)
         r = self.respuestas.pop(0)
         if isinstance(r, BaseException):
             raise r
@@ -376,6 +389,62 @@ async def test_no_mas_de_dos_envios_por_turno():
     assert r["error"] == "limite_de_envios" and len(crm.pedidas) == 2
 
 
+# --- La espera cabe en el turno ----------------------------------------------------
+
+
+class _Reloj:
+    def __init__(self) -> None:
+        self.ahora = 1000.0
+
+    def __call__(self) -> float:
+        return self.ahora
+
+
+@pytest.fixture
+def reloj(monkeypatch):
+    r = _Reloj()
+    monkeypatch.setattr(tools_mod, "_reloj", r)
+    return r
+
+
+async def test_cada_envio_espera_solo_lo_que_le_queda_al_turno(reloj):
+    crm = _CrmDeImagenes(OK_200, OK_200)
+    ctx, runtime = await _runtime(crm)
+    reloj.ahora += 10
+    await runtime.execute("enviar_imagenes", {"album_id": "alb_a1"})
+    reloj.ahora += 60
+    await runtime.execute("enviar_imagenes", {"album_id": "alb_b2"})
+    assert crm.esperas == [TIEMPO_IMAGENES_S - 10, TIEMPO_IMAGENES_S - 70]
+
+
+async def test_sin_tiempo_para_el_segundo_envio_se_sigue_con_texto(reloj):
+    crm = _CrmDeImagenes(OK_200, OK_200)
+    ctx, runtime = await _runtime(crm)
+    primero = await runtime.execute("enviar_imagenes", {"album_id": "alb_a1"})
+    assert primero["ok"] is True
+    reloj.ahora += TIEMPO_IMAGENES_S - MINIMO_PARA_IMAGENES_S + 1
+    segundo = await runtime.execute("enviar_imagenes", {"album_id": "alb_b2"})
+    assert segundo["ok"] is False and "sigue con texto" in segundo["detalle"]
+    assert "NO digas que las mandaste" in segundo["detalle"]
+    assert len(crm.pedidas) == 1
+
+
+async def test_un_turno_que_ya_gasto_su_tiempo_no_pide_imagenes(reloj):
+    crm = _CrmDeImagenes(OK_200)
+    ctx, runtime = await _runtime(crm)
+    reloj.ahora += TIEMPO_IMAGENES_S
+    r = await runtime.execute("enviar_imagenes", {"album_id": "alb_a1"})
+    assert r["ok"] is False and crm.pedidas == []
+
+
+async def test_con_tiempo_de_sobra_el_envio_es_el_de_siempre(reloj):
+    crm = _CrmDeImagenes(OK_200)
+    ctx, runtime = await _runtime(crm)
+    reloj.ahora += MINIMO_PARA_IMAGENES_S
+    r = await runtime.execute("enviar_imagenes", {"album_id": "alb_a1", "cantidad": 2})
+    assert r["ok"] is True and r["enviadas"] == 2 and crm.pedidas == [("alb_a1", 2)]
+
+
 async def test_sin_albumes_la_herramienta_no_responde():
     crm = _CrmDeImagenes(OK_200)
     ctx = make_ctx()
@@ -468,6 +537,7 @@ async def test_turno_tienes_fotos_pide_un_album_de_la_lista_y_acompana(respx_moc
         "albumId": "alb_a1",
         "cantidad": 2,
     }
+    assert 0 < imagenes.calls.last.request.extensions["timeout"]["read"] <= TIEMPO_IMAGENES_S
     assert _enviado(rutas) == "Te envío dos ejemplos. ¿Quieres ver más?"
     assert not rutas["handoff"].called
 
@@ -500,3 +570,22 @@ async def test_turno_cualquier_respuesta_termina_en_un_mensaje_de_texto(respx_mo
     assert _enviado(rutas) == "Por ahora sigo contándote por aquí: ¿qué te gustaría saber?"
     resultado = json.loads(ctx.llm.calls[1]["messages"][-1]["content"])
     assert "ok" in resultado
+
+
+async def test_turno_la_espera_agotada_termina_en_texto_sin_traspaso_ni_otra_llamada(respx_mock):
+    ctx = _ctx_con_perfil()
+    rutas = _con_perfil(respx_mock, PERFIL)
+    imagenes = respx_mock.post(f"{CRM_URL}/api/bot/images").mock(side_effect=httpx.ReadTimeout("lento"))
+    ctx.llm.replies = [
+        LlmReply(content=None, tool_calls=[ToolCall(id="i", name="enviar_imagenes", arguments={"album_id": "alb_a1"})]),
+        LlmReply(content=None, tool_calls=[ToolCall(id="j", name="enviar_imagenes", arguments={"album_id": "alb_b2"})]),
+        LlmReply(content="Te cuento por aquí mientras tanto: ¿qué te gustaría saber?"),
+    ]
+    await _turno(ctx, "¿tienes fotos?")
+    assert imagenes.call_count == 1
+    assert imagenes.calls.last.request.extensions["timeout"]["read"] <= TIEMPO_IMAGENES_S
+    resultado = json.loads(ctx.llm.calls[1]["messages"][-1]["content"])
+    assert resultado["ok"] is False and "No sé si las imágenes salieron" in resultado["detalle"]
+    assert "NO digas que las mandaste ni que no llegaron" in resultado["detalle"]
+    assert _enviado(rutas) == "Te cuento por aquí mientras tanto: ¿qué te gustaría saber?"
+    assert not rutas["handoff"].called

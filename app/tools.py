@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -27,6 +28,7 @@ from app.crm import (
     ImagenesError,
     SlotNotOffered,
     SlotTaken,
+    TIEMPO_IMAGENES_S,
 )
 from app.dias import nombra_un_dia
 from app.recordatorios import (
@@ -509,6 +511,11 @@ def con_enviar_documento(
 # (`POST /api/bot/images`); Nea no las ve: solo nombres, «cuándo» y pies. Dos
 # llamadas por turno bastan para «otras dos» tras las primeras.
 MAX_ENVIOS_DE_IMAGENES = 2
+# Todas las esperas de imágenes de un turno caben en `TIEMPO_IMAGENES_S`
+# contados desde que empieza la ronda de herramientas; con menos de esto por
+# delante no se pide (no alcanza ni para una imagen) y se sigue con texto.
+MINIMO_PARA_IMAGENES_S = 30.0
+_reloj = time.monotonic
 
 
 def crm_envia_imagenes(crm: Any) -> bool:
@@ -1022,6 +1029,7 @@ class ToolRuntime:
         # pedir en este turno: aquí queda por qué.
         self.imagenes_cerradas: str | None = None
         self._imagenes_mal_formadas = False
+        self._fin_de_imagenes = _reloj() + TIEMPO_IMAGENES_S
         # vocero-crm 075 — qué se agenda (`booking.servicios`). Vacía ⇒ la
         # consulta de horarios es la de hoy.
         self.servicios: list[dict[str, Any]] = list(servicios or [])
@@ -2174,9 +2182,18 @@ class ToolRuntime:
         except (TypeError, ValueError):
             cantidad = 1
         cantidad = min(max(cantidad, 1), self.imagenes_max)
+        queda = self._fin_de_imagenes - _reloj()
+        if queda < MINIMO_PARA_IMAGENES_S:
+            logger.warning("enviar_imagenes %s: no queda tiempo en el turno (%.0f s)", album["id"], queda)
+            return self._cerrar_imagenes(
+                "No queda tiempo en este turno para mandar imágenes: sigue con "
+                "texto. NO digas que las mandaste."
+            )
         self.envios_de_imagenes += 1
         try:
-            r = await self._ctx.crm.enviar_imagenes(self._crm_conv_id, album["id"], cantidad)
+            r = await self._ctx.crm.enviar_imagenes(
+                self._crm_conv_id, album["id"], cantidad, timeout=queda
+            )
         except ImagenesError as exc:
             logger.warning("enviar_imagenes %s: el CRM no envió (%s %s)", album["id"], exc.status, exc.code)
             return self._error_de_imagenes(exc)
