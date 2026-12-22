@@ -516,6 +516,13 @@ MAX_ENVIOS_DE_IMAGENES = 2
 # delante no se pide (no alcanza ni para una imagen) y se sigue con texto.
 MINIMO_PARA_IMAGENES_S = 30.0
 _reloj = time.monotonic
+# Cuando no se sabe si las imágenes llegaron, el modelo tendía a contestar como
+# si no las hubieran pedido. Esto le da qué decir sin afirmar ni negar nada.
+_SI_NO_LE_APARECEN = (
+    " Igual contesta a lo que pidió: dile que INTENTASTE mandárselas (nunca «te "
+    "las mandé» ni «te acabo de mandar») y que, si en un momento no le aparecen, "
+    "te avise."
+)
 
 
 def crm_envia_imagenes(crm: Any) -> bool:
@@ -2202,6 +2209,7 @@ class ToolRuntime:
             return self._cerrar_imagenes(
                 "No sé si las imágenes salieron: el envío no terminó a tiempo. NO "
                 "digas que las mandaste ni que no llegaron; sigue con texto."
+                + _SI_NO_LE_APARECEN
             )
         return self._resultado_de_imagenes(r if isinstance(r, dict) else {}, album)
 
@@ -2212,6 +2220,7 @@ class ToolRuntime:
             return self._cerrar_imagenes(
                 "No sé si las imágenes salieron. NO digas que las mandaste ni que "
                 "no llegaron; sigue con texto."
+                + _SI_NO_LE_APARECEN
             )
         n = len(enviadas)
         fallidas = r.get("fallidas") if isinstance(r.get("fallidas"), int) else 0
@@ -2312,6 +2321,7 @@ class ToolRuntime:
                 "WhatsApp no confirmó el envío: la imagen pudo haber llegado o no. "
                 "NO digas que llegó ni que no llegó, y no la vuelvas a pedir. "
                 "Sigue con texto."
+                + _SI_NO_LE_APARECEN
             )
         elif code == "invalid_body" and not self._imagenes_mal_formadas:
             self._imagenes_mal_formadas = True

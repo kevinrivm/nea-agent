@@ -44,6 +44,10 @@ CRM que no las manda, Nea se comporta igual que en la 2.1.0-fork.3.
   no sabe qué salió (el CRM puede seguir enviando): no vuelve a pedir en ese
   turno y contesta con un texto que no dice que llegaron ni que no; el turno
   termina normal, sin traspaso.
+- Cuando no se sabe si llegaron (Meta sin confirmar, espera agotada o una
+  respuesta que no se entiende), el modelo igual contesta a lo que le
+  pidieron: dice que intentó mandarlas y que le avisen si no aparecen, nunca
+  «te las mandé». Antes contestaba como si nadie hubiera pedido fotos.
 - En Vocero Cloud no se ofrece (no hay ruta de imágenes en `/api/brains/*`).
 
 Al actualizar: nada que configurar, sin variables nuevas ni migraciones.

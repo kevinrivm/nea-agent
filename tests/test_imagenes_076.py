@@ -380,6 +380,28 @@ async def test_una_respuesta_rara_se_trata_como_en_duda(respuesta):
     assert r["ok"] is False and "No sé si las imágenes salieron" in r["detalle"]
 
 
+@pytest.mark.parametrize(
+    "respuesta",
+    [ImagenesError(503, "meta_unavailable", "x"), CrmUnreachable("timeout"), {"fallidas": 0}],
+)
+async def test_en_duda_contesta_a_lo_que_pidio_sin_afirmar_nada(respuesta):
+    crm = _CrmDeImagenes(respuesta)
+    ctx, runtime = await _runtime(crm)
+    r = await runtime.execute("enviar_imagenes", {"album_id": "alb_a1"})
+    assert r["ok"] is False
+    assert "contesta a lo que pidió" in r["detalle"] and "te avise" in r["detalle"]
+    assert "INTENTASTE" in r["detalle"]  # «intenté», nunca «te las mandé»
+    assert "NO" in r["detalle"]  # sigue prohibido afirmar o negar
+
+
+@pytest.mark.parametrize("code", ["limite_imagenes", "album_vacio", "upload_failed", "ai_paused"])
+async def test_lo_que_seguro_no_salio_no_pide_que_avise(code):
+    crm = _CrmDeImagenes(ImagenesError(409, code, "x"))
+    ctx, runtime = await _runtime(crm)
+    r = await runtime.execute("enviar_imagenes", {"album_id": "alb_a1"})
+    assert "te avise" not in r["detalle"]
+
+
 async def test_no_mas_de_dos_envios_por_turno():
     crm = _CrmDeImagenes(OK_200, OK_200, OK_200)
     ctx, runtime = await _runtime(crm)
