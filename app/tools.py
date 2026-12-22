@@ -267,6 +267,78 @@ def profesionales_del_contexto(context: dict[str, Any] | None) -> list[dict[str,
     return out
 
 
+def servicios_del_contexto(context: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """vocero-crm 075 — `booking.servicios`: qué se puede agendar.
+
+    `[{id, name, description, durationMinutes, bookable, default}]`. Falta
+    (lista vacía) contra un CRM sin la 075 o con el modo de hoy: entonces la
+    herramienta de horarios y el prompt quedan como siempre.
+    """
+    booking = (context or {}).get("booking")
+    crudos = booking.get("servicios") if isinstance(booking, dict) else None
+    if not isinstance(crudos, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for s in crudos:
+        if not isinstance(s, dict):
+            continue
+        id_, name = s.get("id"), s.get("name")
+        if not (isinstance(id_, str) and id_ and isinstance(name, str) and name.strip()):
+            continue
+        desc = s.get("description")
+        minutos = s.get("durationMinutes")
+        out.append(
+            {
+                "id": id_,
+                "name": name.strip(),
+                "description": desc.strip() if isinstance(desc, str) else "",
+                "durationMinutes": minutos if isinstance(minutos, int) and minutos > 0 else None,
+                # Solo un `false` explícito lo saca de la agenda: es lo que
+                # pasa la conversación al equipo.
+                "bookable": s.get("bookable") is not False,
+                "default": s.get("default") is True,
+            }
+        )
+    return out
+
+
+def con_servicios(
+    schemas: list[dict[str, Any]], servicios: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """075 — `propose_slots` con `servicio_id` y `cualquier_profesional`.
+
+    Solo cuando el contexto trae `booking.servicios`; si no, el catálogo es el
+    mismo objeto de siempre. `servicio_id` va con la lista cerrada de ids del
+    contexto: el modelo no tiene de dónde inventar otro.
+    """
+    if not servicios:
+        return schemas
+    import copy
+
+    out = copy.deepcopy(schemas)
+    for tool in out:
+        if tool.get("function", {}).get("name") != "propose_slots":
+            continue
+        props = tool["function"]["parameters"]["properties"]
+        props["servicio_id"] = {
+            "type": "string",
+            "enum": [s["id"] for s in servicios],
+            "description": (
+                "Opcional: el id del servicio de SERVICIOS que corresponde a lo "
+                "que pide la persona. Si no está claro, omítelo: el negocio usa "
+                "el predeterminado."
+            ),
+        }
+        props["cualquier_profesional"] = {
+            "type": "boolean",
+            "description": (
+                "true SOLO si la persona quiere algo antes y le da igual quién "
+                "la atienda. Si no lo dijo, omítelo."
+            ),
+        }
+    return out
+
+
 # vocerocrm-cloud 243 — Fuentes de consulta: el catálogo o la lista de precios
 # del negocio, que no cabe en el conocimiento. El CRM las manda en
 # `sources` del contexto (solo las encendidas); sin ellas la herramienta no
@@ -455,6 +527,19 @@ def resolver_profesional(valor: Any, profesionales: list[dict[str, str]]) -> dic
     return parciales[0] if len(parciales) == 1 else None
 
 
+def resolver_servicio(valor: Any, servicios: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """075 — el servicio que pidió el modelo: por su id de la lista o por su nombre exacto."""
+    if not isinstance(valor, str) or not valor.strip():
+        return None
+    v = valor.strip()
+    for s in servicios:
+        if s["id"] == v:
+            return s
+    buscado = _sin_acentos(v).strip()
+    exactos = [s for s in servicios if _sin_acentos(s["name"]).strip() == buscado]
+    return exactos[0] if len(exactos) == 1 else None
+
+
 def etapas_siguientes(context: dict[str, Any] | None) -> list[str]:
     """Los nombres de `lead.nextStages` del contexto (038); vacía si no vienen."""
     lead = (context or {}).get("lead") or {}
@@ -628,25 +713,46 @@ def _parse_utc(value: str) -> datetime | None:
     return dt
 
 
-def _label_of(raw: dict[str, Any], start: datetime) -> str:
+def _nombre_de(valor: Any) -> str | None:
+    """El `name` de un `{id, name}` o `{name, address, mapsUrl}`, o None."""
+    nombre = valor.get("name") if isinstance(valor, dict) else None
+    return nombre.strip() if isinstance(nombre, str) and nombre.strip() else None
+
+
+def _label_of(raw: dict[str, Any], start: datetime, con_lugar: bool = False) -> str:
     """Etiqueta con el día en palabras: "hoy viernes 7 de agosto, 10:30".
 
     La corta del CRM ("vie 7 ago, 10:30") se presta a que el lead entienda
     otro día: basta que conteste "10:30, de mañana" a una oferta de HOY para
     agendar mal. Si el CRM no manda `dayLabel` (respuestas sin reparto, p. ej.
     las alternativas de un slot_taken), se cae a la corta.
+
+    `con_lugar` (075): « en {lugar}» cuando las horas ofrecidas no son todas
+    del mismo lugar; si lo son, nombrarlo en cada una es ruido.
     """
+    # vocero-cloud 233: con varios profesionales, el horario dice con
+    # quién es. Sin esto el lead acepta «el martes a las 10» sin saber
+    # con quién, y se presenta a otra cita.
+    nombre = _nombre_de(raw.get("agenda"))
+    con = f" con {nombre}" if nombre else ""
+    lugar = _nombre_de(raw.get("lugar")) if con_lugar else None
+    en = f" en {lugar}" if lugar else ""
     day_label = str(raw.get("dayLabel") or "").strip()
     time = str(raw.get("time") or "").strip()
     if day_label and time:
-        # vocero-cloud 233: con varios profesionales, el horario dice con
-        # quién es. Sin esto el lead acepta «el martes a las 10» sin saber
-        # con quién, y se presenta a otra consulta.
-        agenda = raw.get("agenda")
-        nombre = agenda.get("name") if isinstance(agenda, dict) else None
-        con = f" con {nombre.strip()}" if isinstance(nombre, str) and nombre.strip() else ""
-        return f"{day_label}, {time}{con}"
-    return str(raw.get("label") or _iso_z(start))
+        return f"{day_label}, {time}{con}{en}"
+    corta = str(raw.get("label") or _iso_z(start))
+    # 075 — las alternativas de un 409 traen la etiqueta corta más `agenda`
+    # y `lugar`. Vocero Cloud ya pone «con …» en la suya: no se repite.
+    if con and nombre and nombre.casefold() in corta.casefold():
+        con = ""
+    return f"{corta}{con}{en}"
+
+
+def _varios_lugares(raw_slots: list[dict[str, Any]]) -> bool:
+    """¿Las horas son de más de un lugar? (075: entonces cada una dice dónde)."""
+    lugares = {_nombre_de(r.get("lugar")) for r in raw_slots if isinstance(r, dict)}
+    return len(lugares) > 1 and any(lugares)
 
 
 def _fecha_pedida(value: Any) -> str | None:
@@ -704,8 +810,14 @@ def _slots_from_payload(
     conversation_id: int,
     raw_slots: list[dict[str, Any]],
     limit: int = MAX_OFFERED,
+    con_lugar: bool | None = None,
 ) -> list[OfferedSlot]:
-    """Convierte slots del CRM ({startUtc,endUtc,label}) a OfferedSlot, tolerante."""
+    """Convierte slots del CRM ({startUtc,endUtc,label}) a OfferedSlot, tolerante.
+
+    `con_lugar` None ⇒ se decide con estas mismas horas (`_varios_lugares`).
+    """
+    if con_lugar is None:
+        con_lugar = _varios_lugares(raw_slots[:limit])
     out: list[OfferedSlot] = []
     for raw in raw_slots[:limit]:
         start = _parse_utc(str(raw.get("startUtc") or ""))
@@ -717,7 +829,7 @@ def _slots_from_payload(
                 conversation_id=conversation_id,
                 start_utc=start,
                 end_utc=end,
-                label=_label_of(raw, start),
+                label=_label_of(raw, start, con_lugar),
             )
         )
     return out
@@ -757,8 +869,16 @@ class ToolRuntime:
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
+        servicios: list[dict[str, Any]] | None = None,
     ) -> None:
         self._ctx = ctx
+        # vocero-crm 075 — qué se agenda (`booking.servicios`). Vacía ⇒ la
+        # consulta de horarios es la de hoy.
+        self.servicios: list[dict[str, Any]] = list(servicios or [])
+        # Un servicio que agenda el equipo deja aquí el traspaso pendiente;
+        # una consulta con horas lo quita. turn.py lo vuelve handoff si el
+        # modelo no lo hizo, como con las fuentes.
+        self.servicio_del_equipo: str | None = None
         # vocerocrm-cloud 248 — qué PDFs puede mandar (`documents` del contexto).
         self.documentos: list[dict[str, Any]] = list(documentos or [])
         self.documentos_enviados: list[str] = []
@@ -901,6 +1021,18 @@ class ToolRuntime:
                 "detalle": "usa el nombre o el id de uno de estos, o llama sin profesional para ver a todos",
                 "profesionales": [{"id": p["id"], "nombre": p["name"]} for p in self.profesionales],
             }
+        # 075 — Sin `booking.servicios` estos argumentos no existen para el
+        # modelo; si aun así llegan, no viajan: la consulta es la de hoy.
+        servicio = resolver_servicio(args.get("servicio_id"), self.servicios) if self.servicios else None
+        if self.servicios and args.get("servicio_id") and servicio is None:
+            return {
+                "ok": False,
+                "error": "servicio_desconocido",
+                "detalle": "usa el id de uno de estos servicios, o llama sin servicio_id (el negocio usa el predeterminado); no inventes ids",
+                "servicios": self._servicios_para_llm(self.servicios),
+            }
+        if servicio is not None and not servicio["bookable"]:
+            return self._servicio_del_equipo(servicio["name"])
         fecha_ignorada: str | None = None
         if (
             fecha
@@ -917,6 +1049,10 @@ class ToolRuntime:
         # La conversación va SIEMPRE: es contra ella que el CRM registra la
         # oferta, y sin ella no hay nada reservable después.
         agenda: dict[str, Any] = {"agenda_id": profesional["id"]} if profesional else {}
+        if servicio is not None:
+            agenda["servicio_id"] = servicio["id"]
+        if self.servicios and args.get("cualquier_profesional") is True:
+            agenda["cualquier_profesional"] = True
         try:
             consulta = await self._ctx.crm.consultar_huecos(
                 self._crm_conv_id,
@@ -929,6 +1065,13 @@ class ToolRuntime:
         except AgendaUnavailable:
             return self._sin_agenda()
         query = consulta.get("query") if isinstance(consulta.get("query"), dict) else None
+        motivo_vacio = query.get("motivoVacio") if query else None
+        if motivo_vacio and not consulta["slots"]:
+            # 075 — Una lista vacía que no es «agenda llena». La oferta
+            # vigente no se toca: el CRM tampoco la tocó.
+            return self._motivo_vacio(str(motivo_vacio), profesional, servicio)
+        if consulta["slots"]:
+            self.servicio_del_equipo = None
         if fecha:
             return await self._huecos_del_dia(fecha, consulta["slots"], query, agenda)
 
@@ -957,6 +1100,62 @@ class ToolRuntime:
                 "por hoy si hay. " + resultado["instrucciones"]
             )
         return resultado
+
+    @staticmethod
+    def _servicios_para_llm(servicios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{"id": s["id"], "nombre": s["name"]} for s in servicios]
+
+    def _servicio_del_equipo(self, nombre: str | None = None) -> dict[str, Any]:
+        """075 — Ese servicio lo agenda el equipo: traspaso, sin horarios."""
+        self.servicio_del_equipo = "modelo"
+        que = f"«{nombre}»" if nombre else "ese servicio"
+        return {
+            "ok": False,
+            "error": "servicio_solo_personal",
+            "detalle": (
+                f"{que} no se agenda por aquí: lo coordina el equipo. NO ofrezcas "
+                "horarios ni prometas una cita. Dile que una persona del equipo "
+                "le escribe para coordinarlo y llama handoff."
+            ),
+        }
+
+    def _motivo_vacio(
+        self,
+        motivo: str,
+        profesional: dict[str, str] | None,
+        servicio: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """075 — `query.motivoVacio`: por qué no vino ninguna hora."""
+        logger.info("tools: propose_slots sin horas — motivoVacio=%s", motivo)
+        if motivo == "servicio_solo_personal":
+            return self._servicio_del_equipo(servicio["name"] if servicio else None)
+        if motivo == "profesional_no_apto":
+            quien = profesional["name"] if profesional else "esa persona"
+            return {
+                "ok": False,
+                "error": "profesional_no_apto",
+                "detalle": (
+                    f"{quien} no atiende ese servicio (o ya no atiende aquí). "
+                    "Díselo con naturalidad y, si quiere, vuelve a llamar "
+                    "propose_slots sin profesional para ofrecerle con quién sí."
+                ),
+            }
+        if motivo == "servicio_invalido":
+            return {
+                "ok": False,
+                "error": "servicio_invalido",
+                "detalle": (
+                    "ese servicio ya no está disponible. Usa solo un servicio_id "
+                    "de esta lista, o llama sin servicio_id (el negocio usa el "
+                    "predeterminado). No inventes ids."
+                ),
+                "servicios": self._servicios_para_llm([s for s in self.servicios if s["bookable"]]),
+            }
+        return {
+            "ok": False,
+            "error": "sin_disponibilidad",
+            "detalle": "no hay horarios abiertos; ofrece handoff para coordinar directo",
+        }
 
     async def _huecos_del_dia(
         self,
@@ -1103,8 +1302,9 @@ class ToolRuntime:
         tz = self._tz
         del_dia: list[OfferedSlot] = []
         otros: list[OfferedSlot] = []
+        con_lugar = _varios_lugares(raw[:MAX_OFFERED])
         for crudo in raw[:MAX_OFFERED]:
-            convertido = _slots_from_payload(self._conv.id, [crudo])
+            convertido = _slots_from_payload(self._conv.id, [crudo], con_lugar=con_lugar)
             if not convertido:
                 continue
             slot = convertido[0]

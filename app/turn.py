@@ -59,6 +59,8 @@ from app.tools import (
     con_enviar_documento,
     documentos_del_contexto,
     con_consultar_fuente,
+    con_servicios,
+    servicios_del_contexto,
     solo_encendidas,
     tool_schemas,
 )
@@ -600,6 +602,7 @@ async def _responder(
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
         documentos=documentos_del_contexto(context),
+        servicios=servicios_del_contexto(context),
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -731,6 +734,12 @@ async def _responder(
     if runtime.handoff_reason is None and pide_equipo:
         logger.info("turno %s: la fuente no resolvió — traspaso por regla del negocio", crm_conv_id)
         runtime.handoff_reason = pide_equipo
+    # vocero-crm 075: ese servicio lo agenda el equipo. El traspaso sucede
+    # aunque el modelo no lo haya llamado: es una regla del negocio.
+    del_equipo = getattr(runtime, "servicio_del_equipo", None)
+    if runtime.handoff_reason is None and del_equipo:
+        logger.info("turno %s: el servicio lo agenda el equipo — traspaso", crm_conv_id)
+        runtime.handoff_reason = del_equipo
 
     # --- Enviar la respuesta (SIEMPRE vía el CRM, nunca Meta directo) -----
     # WhatsApp no pinta Markdown: se convierte aquí, y lo que se guarda en el
@@ -1181,11 +1190,14 @@ async def _tool_loop(
             tools=con_enviar_documento(con_consultar_fuente(
                 solo_encendidas(
                     con_mover_etapa(
-                        tool_schemas(
-                            ctx.agenda_enabled,
-                            bool(getattr(ctx.crm, "supports_agenda_v2", False)),
-                            bool(getattr(ctx.crm, "supports_coordination", False)),
-                            bool(getattr(runtime, "recordatorios", ())),
+                        con_servicios(
+                            tool_schemas(
+                                ctx.agenda_enabled,
+                                bool(getattr(ctx.crm, "supports_agenda_v2", False)),
+                                bool(getattr(ctx.crm, "supports_coordination", False)),
+                                bool(getattr(runtime, "recordatorios", ())),
+                            ),
+                            getattr(runtime, "servicios", []),
                         ),
                         getattr(runtime, "etapas", []),
                     ),
