@@ -34,6 +34,7 @@ from app.multiorg import (
     RegistroDeOrganizaciones,
 )
 from app.profile import ProfileProvider
+from app.prompt import SECTOR_PACKS
 from app.sender import SenderWorker
 from app.state import AppContext
 from app.version import commit, version
@@ -92,6 +93,9 @@ def _identidad(settings: Settings | None) -> dict[str, Any]:
         cuerpo["commit"] = c.corto
         cuerpo["commitVerified"] = c.verificado
     if settings is not None:
+        # 067 — Los sectores cuyas reglas conoce: con uno que no esté aquí, la
+        # pantalla Agente del CRM avisa que Nea lo ignora.
+        cuerpo["sectors"] = sorted(SECTOR_PACKS)
         cuerpo["mode"] = (
             "multiorg"
             if settings.multi_org

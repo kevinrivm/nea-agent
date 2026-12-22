@@ -42,6 +42,8 @@ async def test_por_defecto():
         "status": "ok",
         "db": "ok",
         "version": "dev",
+        # 067 — La pantalla Agente avisa si el sector elegido no está aquí.
+        "sectors": ["estetica_salud"],
         "mode": "estándar",
         "llm": "propia",
         "webhookDeMeta": {"ultimoEn": None},

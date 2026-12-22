@@ -106,6 +106,20 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
   y que hace que no se registren como oferta. Firmado con el secreto del
   despliegue, como el despacho. Solo en multi-organización; fuera, 404.
 
+- **Sectores de cumplimiento en el perfil** (`profile.sector`, spec 067 de
+  vocero-crm). El dueño elige en la pantalla Agente del CRM a qué se dedica su
+  negocio; las reglas del rubro ya están escritas, curadas y probadas aquí. Con
+  `estetica_salud`, el chasis suma — con la misma autoridad que los NUNCA — que
+  el agente no diagnostica, no promete resultados estéticos ni juzga fotos del
+  caso, y pasa a una persona si preguntan si algo es grave o normal, ante una
+  molestia tras un tratamiento, las dudas por embarazo o enfermedad y las
+  quejas sobre resultados. Precio y duración los sigue contestando. Las reglas
+  se repiten al final del prompt para que unas instrucciones que pidan
+  garantizar resultados no les ganen. `/health` anuncia los sectores que conoce
+  (`sectors`). Sin `sector` (o con una clave desconocida),
+  el chasis queda byte a byte como siempre: una instalación que actualiza no
+  cambia de comportamiento hasta que alguien elija un sector.
+
 ### Seguridad
 
 - **`pypdf` 6.21.2 → 6.21.4**: cierra siete CVE (CVE-2026-119203 a

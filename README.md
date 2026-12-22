@@ -299,6 +299,7 @@ secretos ni URLs.
 | `version` | La versión horneada en la imagen (`NEA_VERSION`). `dev` si se construyó sin ella |
 | `commit` | Los primeros 7 caracteres del commit. Solo aparece si se conoce |
 | `commitVerified` | `true` si el commit salió del build; `false` si es el `SOURCE_COMMIT` que la plataforma puso en el entorno al arrancar, que puede estar desfasado |
+| `sectors` | Los sectores del negocio cuyas reglas conoce (`["estetica_salud"]`). Si el elegido en el CRM no está, la pantalla Agente avisa |
 | `mode` | `estándar`, `cloud` o `multiorg`, con acento |
 | `llm` | `crm` si piensa por el CRM (`LLM_API_KEY` vacía, o multi-organización); `propia` si usa su `LLM_API_KEY`. Nunca la llave ni la URL |
 | `webhookDeMeta.ultimoEn` | La última vez que Meta le mandó un webhook a Nea (ISO 8601, UTC), o `null`. Desde la 2.0 no debería pasar: si tiene fecha, el webhook todavía apunta a Nea y hay que devolvérselo al CRM (ver «Si vienes de Nea 1.x») |
