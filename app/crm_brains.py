@@ -112,6 +112,8 @@ class BrainsCrmClient(CrmClient):
         # vocero-crm 070 (`recordatoriosAceptados`) es del raíz: aquí manda
         # el `reminderConsent` de la agenda v2.
         self.recordatorios_por_cita = False
+        # vocero-crm 076 (`POST /api/bot/images`) es del raíz: aquí no existe.
+        self.envia_imagenes = False
         # 237: ¿este CRM rechaza el turno superado si se lo pedimos?
         self.supports_superado = False
         # El perfil viaja DENTRO del contexto en esta superficie. Se guarda al

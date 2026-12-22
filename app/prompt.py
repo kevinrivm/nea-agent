@@ -349,6 +349,25 @@ def _lineas_documentos(context: dict | None) -> list[str]:
     ]
 
 
+def _lineas_imagenes(albumes: tuple[dict, ...] | list[dict]) -> list[str]:
+    """vocero-crm 076 — las imágenes de los álbumes del negocio.
+
+    Sin álbumes (herramienta apagada, sin álbumes, un CRM de antes o Vocero
+    Cloud) no se dice nada y el prompt queda idéntico.
+    """
+    if not albumes:
+        return []
+    nombres = ", ".join(f"«{a['nombre']}»" for a in albumes)
+    return [
+        f"- IMÁGENES que puedes mandar por aquí con enviar_imagenes: {nombres}. "
+        "Úsala cuando la persona pide fotos, ejemplos o resultados, o cuando el "
+        "«cuándo» de un álbum lo indica; no mandes imágenes que no vengan al "
+        "caso. Llámala antes de escribir: si salieron, acompáñalas con una línea "
+        "breve, sin describir lo que no ves (solo sabes sus pies). Si en este "
+        "turno no salió ninguna, no digas que mandaste imágenes."
+    ]
+
+
 def _lineas_profesionales(context: dict | None) -> list[str]:
     """vocero-cloud 233 — un número, varios profesionales.
 
@@ -641,8 +660,12 @@ def build_system_prompt(
     recordatorios: bool = False,
     canal: str | None = None,
     recordatorios_por_whatsapp: tuple[str, ...] = (),
+    albumes: tuple[dict, ...] | list[dict] = (),
 ) -> str:
     """Chasis + perfil del negocio + bloque de contexto vivo de esta conversación.
+
+    `albumes` (vocero-crm 076): de qué álbumes puede mandar imágenes en este
+    turno. Vacía, el prompt no habla de imágenes.
 
     `canal`: por dónde escribe el lead (`conversation.channel` del despacho).
     Sin él —el seguimiento no viene de un despacho— vale el `contact.channel`
@@ -713,6 +736,7 @@ def build_system_prompt(
 
     lines.extend(_lineas_fuentes(context))
     lines.extend(_lineas_documentos(context))
+    lines.extend(_lineas_imagenes(albumes))
 
     contact = (context or {}).get("contact") or {}
     lead = (context or {}).get("lead") or {}

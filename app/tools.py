@@ -24,6 +24,7 @@ from app.crm import (
     AgendaUnavailable,
     CrmConflict,
     CrmError,
+    ImagenesError,
     SlotNotOffered,
     SlotTaken,
 )
@@ -504,6 +505,76 @@ def con_enviar_documento(
     return schemas + [schema_enviar_documento(documentos)] if documentos else schemas
 
 
+# vocero-crm 076 — Imágenes de los álbumes del negocio. Las envía el CRM
+# (`POST /api/bot/images`); Nea no las ve: solo nombres, «cuándo» y pies. Dos
+# llamadas por turno bastan para «otras dos» tras las primeras.
+MAX_ENVIOS_DE_IMAGENES = 2
+
+
+def crm_envia_imagenes(crm: Any) -> bool:
+    """¿Este cliente del CRM sabe enviar imágenes? Nunca revienta.
+
+    El CRM del ensayo revienta con cualquier atributo que no tenga (a
+    propósito); aquí eso solo quiere decir «no».
+    """
+    try:
+        return getattr(crm, "envia_imagenes", False) is True
+    except Exception:
+        return False
+
+
+def schema_enviar_imagenes(albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]], maximo: int) -> dict[str, Any]:
+    lineas = []
+    for a in albumes:
+        linea = f"- {a['id']}: {a['nombre']}"
+        if a.get("cuando"):
+            linea += f" — cuándo: {a['cuando']}"
+        if a.get("cantidad"):
+            linea += f" ({a['cantidad']} imágenes)"
+        lineas.append(linea)
+    return {
+        "type": "function",
+        "function": {
+            "name": "enviar_imagenes",
+            "description": (
+                "Le manda al cliente por WhatsApp imágenes de un álbum del "
+                "negocio. Las elige y las envía el sistema: tú no las ves. Úsala "
+                "cuando el cliente pide fotos, ejemplos o resultados, o cuando el "
+                "«cuándo» de un álbum lo indica; no mandes imágenes que no vengan "
+                "al caso. Llámala ANTES de escribir tu respuesta: las imágenes "
+                "salen primero y tu texto después. Solo si devolvió enviadas "
+                "puedes decir que se las mandaste. Álbumes:\n" + "\n".join(lineas)
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "album_id": {
+                        "type": "string",
+                        "enum": [a["id"] for a in albumes],
+                        "description": "El id del álbum, de la lista",
+                    },
+                    "cantidad": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": maximo,
+                        "description": f"Cuántas imágenes (1 a {maximo}). Si no dijo cuántas, 1 o 2.",
+                    },
+                },
+                "required": ["album_id"],
+            },
+        },
+    }
+
+
+def con_enviar_imagenes(
+    schemas: list[dict[str, Any]],
+    albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    maximo: int = 1,
+) -> list[dict[str, Any]]:
+    """El catálogo del turno más `enviar_imagenes` si hay álbumes que enviar."""
+    return schemas + [schema_enviar_imagenes(albumes, maximo)] if albumes else schemas
+
+
 def _sin_acentos(texto: str) -> str:
     import unicodedata
 
@@ -617,6 +688,7 @@ CLAVE_DE_HERRAMIENTA = {
     "reschedule_session": "reprogramar",
     "route_out": "salida",
     "handoff": "escalar",
+    "enviar_imagenes": "imagenes",
 }
 
 
@@ -936,8 +1008,20 @@ class ToolRuntime:
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
         servicios: list[dict[str, Any]] | None = None,
+        albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
+        imagenes_max: int = 1,
     ) -> None:
         self._ctx = ctx
+        # vocero-crm 076 — de qué álbumes puede mandar imágenes (el perfil, con
+        # la herramienta encendida). Vacía ⇒ la herramienta no existe.
+        self.albumes: tuple[dict[str, Any], ...] = tuple(albumes)
+        self.imagenes_max = max(1, int(imagenes_max or 1))
+        self.imagenes_enviadas = 0
+        self.envios_de_imagenes = 0
+        # Tras un fallo, un tiempo agotado o un «no» del CRM, no se vuelve a
+        # pedir en este turno: aquí queda por qué.
+        self.imagenes_cerradas: str | None = None
+        self._imagenes_mal_formadas = False
         # vocero-crm 075 — qué se agenda (`booking.servicios`). Vacía ⇒ la
         # consulta de horarios es la de hoy.
         self.servicios: list[dict[str, Any]] = list(servicios or [])
@@ -1036,6 +1120,8 @@ class ToolRuntime:
                 return await self._consultar_fuente(args)
             if name == "enviar_documento" and self.documentos:
                 return await self._enviar_documento(args)
+            if name == "enviar_imagenes" and self.albumes:
+                return await self._enviar_imagenes(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -2047,6 +2133,185 @@ class ToolRuntime:
             "enviado": doc["name"],
             "nota": "ya le llegó el PDF; en tu mensaje preséntalo en una frase, sin enlaces",
         }
+
+    def _cerrar_imagenes(self, detalle: str) -> dict[str, Any]:
+        self.imagenes_cerradas = detalle
+        return {"ok": False, "error": "imagenes_no_disponibles", "detalle": detalle}
+
+    async def _enviar_imagenes(self, args: dict[str, Any]) -> dict[str, Any]:
+        """vocero-crm 076 — `POST /api/bot/images`: el CRM envía, Nea acompaña.
+
+        Las imágenes salen ANTES del texto del turno. Lo que vuelve le dice al
+        modelo qué salió (con sus pies) para que lo acompañe con una línea
+        breve, sin describir lo que no ve. Ningún fallo tumba el turno: todo
+        termina en una indicación para seguir con texto, y tras uno no se
+        vuelve a pedir en el mismo turno (pudo haber salido algo).
+        """
+        if self.imagenes_cerradas:
+            return {
+                "ok": False,
+                "error": "imagenes_no_disponibles",
+                "detalle": "No vuelvas a pedir imágenes en este turno. " + self.imagenes_cerradas,
+            }
+        album = next(
+            (a for a in self.albumes if a["id"] == str(args.get("album_id") or "").strip()), None
+        )
+        if album is None:
+            return {
+                "ok": False,
+                "error": "album_desconocido",
+                "detalle": "usa el id de uno de estos álbumes; no inventes ids",
+                "albumes": [{"id": a["id"], "nombre": a["nombre"]} for a in self.albumes],
+            }
+        if self.envios_de_imagenes >= MAX_ENVIOS_DE_IMAGENES:
+            return {
+                "ok": False,
+                "error": "limite_de_envios",
+                "detalle": "ya mandaste imágenes en este turno; sigue con texto",
+            }
+        try:
+            cantidad = int(args.get("cantidad") or 1)
+        except (TypeError, ValueError):
+            cantidad = 1
+        cantidad = min(max(cantidad, 1), self.imagenes_max)
+        self.envios_de_imagenes += 1
+        try:
+            r = await self._ctx.crm.enviar_imagenes(self._crm_conv_id, album["id"], cantidad)
+        except ImagenesError as exc:
+            logger.warning("enviar_imagenes %s: el CRM no envió (%s %s)", album["id"], exc.status, exc.code)
+            return self._error_de_imagenes(exc)
+        except Exception as exc:  # tiempo agotado, red, 5xx, lo inesperado
+            logger.warning("enviar_imagenes %s: no se sabe qué salió: %s", album["id"], exc)
+            return self._cerrar_imagenes(
+                "No sé si las imágenes salieron: el envío no terminó a tiempo. NO "
+                "digas que las mandaste ni que no llegaron; sigue con texto."
+            )
+        return self._resultado_de_imagenes(r if isinstance(r, dict) else {}, album)
+
+    def _resultado_de_imagenes(self, r: dict[str, Any], album: dict[str, Any]) -> dict[str, Any]:
+        enviadas = r.get("enviadas")
+        if not isinstance(enviadas, list):
+            logger.warning("enviar_imagenes %s: respuesta sin `enviadas`", album["id"])
+            return self._cerrar_imagenes(
+                "No sé si las imágenes salieron. NO digas que las mandaste ni que "
+                "no llegaron; sigue con texto."
+            )
+        n = len(enviadas)
+        fallidas = r.get("fallidas") if isinstance(r.get("fallidas"), int) else 0
+        restantes = r.get("restantes") if isinstance(r.get("restantes"), int) else 0
+        nombre = album["nombre"]
+        if n == 0 and r.get("motivo") == "sin_nuevas":
+            self.imagenes_cerradas = f"Ya tiene todas las de «{nombre}» más arriba en el chat."
+            return {
+                "ok": True,
+                "enviadas": 0,
+                "motivo": "sin_nuevas",
+                "instrucciones": (
+                    f"No salió ninguna: ya le enviaste antes todas las de «{nombre}». "
+                    "Dile que ya las tiene más arriba en el chat. No las vuelvas a pedir."
+                ),
+            }
+        if n == 0:
+            return self._cerrar_imagenes(
+                "No salió ninguna imagen por un problema del sistema. NO digas que "
+                "las mandaste; sigue con texto."
+            )
+        self.imagenes_enviadas += n
+        pies = [
+            e["pie"].strip()
+            for e in enviadas
+            if isinstance(e, dict) and isinstance(e.get("pie"), str) and e["pie"].strip()
+        ]
+        instrucciones = (
+            f"Ya le llegaron {n} imagen{'es' if n != 1 else ''} de «{nombre}», ANTES de "
+            "tu mensaje. Acompáñalas con una línea breve (por ejemplo «Te envío "
+            "dos ejemplos»), sin describir lo que no ves: solo puedes apoyarte en "
+            "los pies."
+        )
+        if fallidas:
+            # Tras un fallo el CRM deja de enviar; la que quedó en duda pudo
+            # haber llegado. No se insiste en este turno.
+            self.imagenes_cerradas = "Las que no salieron no se vuelven a pedir en este turno."
+            instrucciones += (
+                f" Otra{'s' if fallidas != 1 else ''} {fallidas} no se pudo confirmar: "
+                f"habla solo de las {n} que llegaron y no prometas más en este turno."
+            )
+        elif restantes > 0:
+            instrucciones += f" Quedan {restantes} más en ese álbum: si viene al caso, puedes ofrecerle más."
+        return {
+            "ok": True,
+            "enviadas": n,
+            "album": nombre,
+            "pies": pies,
+            "restantes": restantes,
+            "instrucciones": instrucciones,
+        }
+
+    def _error_de_imagenes(self, exc: ImagenesError) -> dict[str, Any]:
+        """Cada código del contrato (076, § 1.2), en una indicación para el modelo."""
+        del_crm = f" (el sistema dice: «{exc.message}»)" if exc.message else ""
+        code = exc.code
+        if code in ("album_no_encontrado", "herramienta_apagada"):
+            # El perfil que se leyó ya no vale: el próximo turno lo relee.
+            perfil = getattr(self._ctx, "profile", None)
+            invalidar = getattr(perfil, "invalidar", None)
+            if callable(invalidar):
+                invalidar()
+            if code == "album_no_encontrado":
+                detalle = (
+                    "Ese álbum ya no existe o está en pausa: no lo vuelvas a pedir "
+                    "ni inventes otro id. Sigue con texto, sin decir que mandaste "
+                    "imágenes."
+                )
+            else:
+                detalle = (
+                    "Enviar imágenes está apagado en este negocio: no ofrezcas "
+                    "imágenes y sigue con texto."
+                )
+        elif code == "limite_imagenes":
+            detalle = (
+                "Ya se le mandaron muchas imágenes hoy y por ahora no salen más. "
+                "Díselo con tus palabras y ofrécele seguir con texto."
+            )
+        elif code == "album_vacio":
+            detalle = (
+                "Ese álbum no tiene imágenes: dile con tus palabras que de eso no "
+                "tienes fotos para mandarle y sigue con texto."
+            )
+        elif code == "canal_sin_imagenes":
+            detalle = (
+                "Por este canal no se pueden mandar imágenes: díselo con tus "
+                "palabras y sigue con texto."
+            )
+        elif code == "ai_paused":
+            detalle = (
+                "Una persona del equipo ya tomó la conversación: no insistas con "
+                "las imágenes."
+            )
+        elif code == "meta_unavailable":
+            detalle = (
+                "WhatsApp no confirmó el envío: la imagen pudo haber llegado o no. "
+                "NO digas que llegó ni que no llegó, y no la vuelvas a pedir. "
+                "Sigue con texto."
+            )
+        elif code == "invalid_body" and not self._imagenes_mal_formadas:
+            self._imagenes_mal_formadas = True
+            self.envios_de_imagenes -= 1  # el reintento corregido no cuenta
+            return {
+                "ok": False,
+                "error": "invalid_body",
+                "detalle": (
+                    "La petición salió mal formada" + del_crm + ". Corrige album_id "
+                    "(de la lista) y cantidad, y reintenta UNA vez."
+                ),
+            }
+        else:
+            detalle = (
+                "No salió ninguna imagen. NO digas que las mandaste; sigue con texto."
+            )
+        resultado = self._cerrar_imagenes(detalle + del_crm)
+        resultado["error"] = code
+        return resultado
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
         """Anota el traspaso; se ejecuta después de la despedida.

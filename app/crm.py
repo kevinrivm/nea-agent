@@ -14,6 +14,8 @@ Endpoints:
   POST /api/bot/bookings   {conversationId, startUtc[, recordatoriosAceptados]}
                                                     → 409 slot_taken + slots frescos
   PATCH /api/bot/bookings  {conversationId, startUtc} → mueve la próxima cita
+  POST /api/bot/images    {conversationId, albumId, cantidad}
+                                                    → el CRM envía imágenes de un álbum (076)
   GET  /api/bot/media/{mediaId}                       → binario + content-type
   POST /api/bot/reset      {conversationId}           → reinicio de pruebas (002)
 """
@@ -91,6 +93,27 @@ class SlotNotOffered(ConflictWithSlots):
 
     def __init__(self, payload: dict[str, Any] | None = None) -> None:
         super().__init__("slot_not_offered", payload)
+
+
+# vocero-crm 076 — `POST /api/bot/images` puede tardar: cada imagen espera
+# hasta 75 s a WhatsApp (60 s la subida, 15 s el envío) y con tres son unos
+# 3 min 45 s. Cortar antes deja a Nea sin saber qué salió; el contrato pide al
+# menos 4 minutos.
+TIEMPO_IMAGENES_S = 250.0
+
+
+class ImagenesError(CrmError):
+    """`POST /api/bot/images` no envió nada: el código y el mensaje del CRM.
+
+    El `message` del CRM está escrito para que un modelo lo entienda. Un 404
+    VACÍO (un CRM sin la ruta) llega como `sin_imagenes`.
+    """
+
+    def __init__(self, status: int, code: str, message: str = "") -> None:
+        super().__init__(f"images devolvió {status} ({code})")
+        self.status = status
+        self.code = code
+        self.message = message
 
 
 def _payload(response: httpx.Response) -> dict[str, Any]:
@@ -186,6 +209,8 @@ class CrmClient:
     # vocero-crm 070 — `POST /api/bot/bookings` acepta `recordatoriosAceptados`.
     # El cliente de Vocero Cloud no lo tiene: allá manda `reminderConsent`.
     recordatorios_por_cita = True
+    # vocero-crm 076 — `POST /api/bot/images`. Vocero Cloud no lo tiene.
+    envia_imagenes = True
 
     def __init__(
         self,
@@ -470,6 +495,35 @@ class CrmClient:
             raise CrmError(f"reschedule devolvió {resp.status_code}")
         data: dict[str, Any] = resp.json()
         return data
+
+    async def enviar_imagenes(
+        self, conversation_id: str, album_id: str, cantidad: int
+    ) -> dict[str, Any]:
+        """076 — El CRM envía `cantidad` imágenes del álbum a la conversación.
+
+        200 → `{enviadas: [{imagenId, messageId, pie}], fallidas, restantes,
+        motivo}` (en cuanto sale una, es 200). Lo demás sube como
+        `ImagenesError` con el código del CRM; un 5xx sin sobre o la red caída,
+        como `CrmUnreachable`. Tiempo límite propio (`TIEMPO_IMAGENES_S`):
+        quien llama no sabe qué salió si se corta, y no debe volver a pedir.
+        """
+        resp = await self._request(
+            "POST",
+            "/api/bot/images",
+            json={"conversationId": conversation_id, "albumId": album_id, "cantidad": cantidad},
+            timeout=TIEMPO_IMAGENES_S,
+        )
+        payload = _payload(resp)
+        if resp.status_code == 200:
+            return payload
+        error = payload.get("error")
+        if isinstance(error, dict) and error.get("code"):
+            raise ImagenesError(resp.status_code, str(error["code"]), str(error.get("message") or ""))
+        if resp.status_code == 404:
+            raise ImagenesError(404, "sin_imagenes")
+        if es_caida(resp.status_code):
+            raise CrmUnreachable(f"images devolvió {resp.status_code}")
+        raise CrmError(f"images devolvió {resp.status_code}")
 
     async def post_typing(self, conversation_id: str) -> None:
         """Marca leído + "escribiendo…" (007). Best-effort: sin reintentos."""

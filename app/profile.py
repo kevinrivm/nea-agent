@@ -65,11 +65,27 @@ class BusinessProfile:
     # «1 día»…). Sin el bloque (CRM anterior o agenda apagada), apagados.
     recordatorios_activos: bool = False
     recordatorios_antes: tuple[str, ...] = ()
+    # vocero-crm 076 — el bloque `imagenes` del perfil: los álbumes que puede
+    # enviar (`{id, nombre, cuando, cantidad}`) y cuántas por envío. Vacío sin
+    # el bloque (CRM anterior, herramienta apagada o sin álbumes).
+    imagenes_albumes: tuple[dict[str, Any], ...] = ()
+    imagenes_max_por_envio: int = 1
 
     def permite(self, clave: str) -> bool:
         """¿Está encendida esta herramienta? `escalar` siempre lo está: es la
         red de seguridad (quien pide una persona, la hostilidad)."""
         return self.tools is None or clave == "escalar" or clave in self.tools
+
+    @property
+    def albumes(self) -> tuple[dict[str, Any], ...]:
+        """076 — Los álbumes que se pueden enviar, o () si la herramienta no existe.
+
+        Hacen falta las dos cosas: `"imagenes"` en `tools` (es optativa: un
+        perfil sin `tools` no la trae) y al menos un álbum.
+        """
+        if self.tools is None or "imagenes" not in self.tools:
+            return ()
+        return self.imagenes_albumes
 
     @property
     def has_knowledge(self) -> bool:
@@ -104,7 +120,41 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         **_ia(payload.get("llm")),
         recordatorios_activos=recordatorios_activos,
         recordatorios_antes=recordatorios_antes,
+        **_imagenes(payload.get("imagenes")),
     )
+
+
+def _imagenes(valor: Any) -> dict[str, Any]:
+    """El bloque `imagenes` del perfil (076), tolerante: lo raro no entra.
+
+    Un álbum sin `id` o sin `nombre` no se le enseña al modelo: sin id no hay
+    qué pedir, y sin nombre no sabe cuál es.
+    """
+    vacio: dict[str, Any] = {"imagenes_albumes": (), "imagenes_max_por_envio": 1}
+    if not isinstance(valor, dict) or not isinstance(valor.get("albumes"), list):
+        return vacio
+    albumes: list[dict[str, Any]] = []
+    for a in valor["albumes"]:
+        if not isinstance(a, dict):
+            continue
+        id_, nombre = a.get("id"), a.get("nombre")
+        if not (isinstance(id_, str) and id_.strip() and isinstance(nombre, str) and nombre.strip()):
+            continue
+        cuando = a.get("cuando")
+        cantidad = a.get("cantidad")
+        albumes.append(
+            {
+                "id": id_.strip(),
+                "nombre": nombre.strip(),
+                "cuando": cuando.strip() if isinstance(cuando, str) and cuando.strip() else None,
+                "cantidad": cantidad if isinstance(cantidad, int) and cantidad > 0 else None,
+            }
+        )
+    maximo = valor.get("maxPorEnvio")
+    return {
+        "imagenes_albumes": tuple(albumes),
+        "imagenes_max_por_envio": maximo if isinstance(maximo, int) and maximo >= 1 else 1,
+    }
 
 
 def _ia(valor: Any) -> dict[str, str | None]:
@@ -167,6 +217,11 @@ class ProfileProvider:
         self._cached: BusinessProfile | None = None
         self._fetched_at: float = 0.0
         self._warned_minimal = False
+
+    def invalidar(self) -> None:
+        """Que el próximo turno vuelva a pedir el perfil (076: un álbum o la
+        herramienta de imágenes que el CRM dice que ya no existen)."""
+        self._fetched_at = float("-inf")
 
     async def get(self) -> BusinessProfile:
         now = time.monotonic()
