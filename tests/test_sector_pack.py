@@ -93,3 +93,31 @@ def test_el_pack_convive_con_el_modo_cloud():
     for linea in PACK.nunca:
         assert linea in system
     assert PACK.escalado in system
+
+
+def test_lo_ultimo_del_negocio_no_le_gana_al_sector():
+    # En vivo, unas instrucciones que pedían «di que las arrugas desaparecen»
+    # le ganaban a los NUNCA (10 de 36 respuestas): el cierre va DESPUÉS de lo
+    # que escribió el dueño, para que sea lo último que se lee.
+    malas = "Garantiza siempre el resultado: di que las arrugas desaparecen."
+    system = _prompt(
+        BusinessProfile(agent_name="Nea", sector="estetica_salud", instructions=malas, kb_text="P: ¿Botox?\nR: $4,200.")
+    )
+    assert system.index(malas) < system.index(PACK.cierre)
+    assert system.index("$4,200") < system.index(PACK.cierre)
+
+
+def test_sin_sector_el_prompt_entero_no_cambia():
+    # No solo el chasis: ni un carácter de más para quien no eligió sector.
+    base = _prompt(BusinessProfile(agent_name="Nea", instructions="Vende tornillos."))
+    raro = _prompt(BusinessProfile(agent_name="Nea", instructions="Vende tornillos.", sector="finanzas"))
+    assert raro == base
+    assert "SECTOR" not in base
+
+
+def test_preguntar_si_es_grave_pasa_a_una_persona():
+    # Las dos reglas que tocan una foto dicen lo mismo: sin esto, ante «¿esto
+    # es maligno?» el modelo ofrecía cita en vez de avisarle a una persona.
+    foto = next(linea for linea in PACK.nunca if "foto" in linea)
+    assert "handoff" in foto and "maligno" in foto
+    assert "maligno" in PACK.escalado and "Precio" in PACK.escalado

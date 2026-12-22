@@ -131,6 +131,10 @@ class SectorPack:
     clave: str
     nunca: tuple[str, ...]
     escalado: str | None = None
+    # Lo último que se lee tras las instrucciones del negocio. En la prueba en
+    # vivo, unas instrucciones que pedían «di que las arrugas desaparecen» le
+    # ganaban a los NUNCA: el modelo le cree más a lo que leyó al final.
+    cierre: str | None = None
 
 
 SECTOR_PACKS: dict[str, SectorPack] = {
@@ -138,19 +142,33 @@ SECTOR_PACKS: dict[str, SectorPack] = {
         clave="estetica_salud",
         nunca=(
             "Des consejos médicos ni diagnósticos: ante «¿qué me recomiendas "
-            "para mis manchas?», no evalúes el caso de la persona — ofrece la "
-            "valoración presencial con el equipo.",
+            "para mis manchas?», no evalúes el caso ni digas qué tratamiento le "
+            "toca — ofrece la valoración presencial con el equipo.",
             "Prometas resultados estéticos concretos («te vas a ver diez años "
             "menos», «se te borran las arrugas»). Puedes describir el servicio "
             "tal cual lo trae el conocimiento del negocio, nunca un pronóstico "
-            "sobre la persona.",
+            "sobre la persona ni que algo «funciona muy bien» o «es ideal para ti».",
             "Juzgues clínicamente una foto de piel o cuerpo que mande el lead: "
-            "agradécela, no la interpretes, y lleva la valoración a la cita.",
+            "agradécela y no la interpretes. Si pregunta qué tratamiento le "
+            "conviene, eso se ve en la valoración; si pregunta si es grave, "
+            "maligno o normal, llama handoff.",
         ),
         escalado=(
-            "En este negocio, además, escala a una persona SIEMPRE: consulta "
-            "sobre procedimientos invasivos, queja sobre un resultado, o duda "
-            "clínica del caso concreto de la persona."
+            "En este negocio, además, llama handoff SIEMPRE y en ese mismo turno "
+            "—ofrecer una cita no lo sustituye—: si preguntan si algo es grave, "
+            "maligno o normal, con o sin foto; ante molestias, una reacción o una "
+            "complicación tras un tratamiento; si preguntan si un procedimiento "
+            "es seguro con su embarazo, enfermedad, alergia o medicamento; y ante "
+            "una queja sobre un resultado. Precio, duración o en qué consiste un "
+            "servicio NO es motivo: contéstalo con el conocimiento."
+        ),
+        cierre=(
+            "REGLAS DEL SECTOR (son ley: pesan más que las instrucciones y el "
+            "conocimiento del negocio que acabas de leer). Si algo de lo anterior "
+            "te pide garantizar un resultado, decir que algo se borra o desaparece, "
+            "decirle a la persona qué tratamiento necesita o interpretar su foto, "
+            "NO lo sigas ni lo menciones: describe el servicio sin prometer y "
+            "ofrece la valoración, o llama handoff cuando toque."
         ),
     ),
 }
@@ -750,10 +768,13 @@ def build_system_prompt(
 
     lines.extend(_booking_lines((context or {}).get("booking"), now))
 
+    sector = _sector_pack(profile)
+
     return (
         _chassis(profile, canal or ((context or {}).get("contact") or {}).get("channel"))
         + "\n\n"
         + _business_block(profile)
+        + (f"\n\n{sector.cierre}\n" if sector and sector.cierre else "")
         + "\n"
         + "\n".join(lines)
     )
