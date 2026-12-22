@@ -14,6 +14,7 @@ nunca tumba el turno.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -764,13 +765,78 @@ def _fecha_pedida(value: Any) -> str | None:
         return None
 
 
-def _con_lo_del_modelo(fijo: list[str], texto: str) -> str:
-    """La confirmación fija y, después, lo que el modelo agregó (sin repetirla)."""
+def _con_lo_del_modelo(fijo: list[str], texto: str, ya_dicho: tuple[str, ...] = ()) -> str:
+    """La confirmación fija y, después, lo que el modelo agregó (sin repetirla).
+
+    `ya_dicho` (075): la dirección y el mapa que ya puso la confirmación; la
+    oración del modelo que los repite no sale dos veces.
+    """
     partes = list(fijo)
-    extra = lo_que_agrega(texto)
+    extra = _sin_lo_ya_dicho(lo_que_agrega(texto), ya_dicho)
     if extra:
         partes.append(extra)
     return "\n\n".join(partes)
+
+
+def _sin_lo_ya_dicho(texto: str, ya_dicho: tuple[str, ...]) -> str:
+    claves = [d.casefold() for d in ya_dicho if d and d.strip()]
+    if not texto or not claves:
+        return texto
+    lineas = []
+    for linea in texto.split("\n"):
+        oraciones = re.split(r"(?<=[.!?…])\s+", linea)
+        quedan = [o for o in oraciones if not any(c in o.casefold() for c in claves)]
+        if quedan or not linea.strip():
+            lineas.append(" ".join(quedan))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lineas)).strip()
+
+
+def _aviso_quien_y_donde(quien_y_donde: dict[str, Any]) -> str:
+    """Lo que el modelo no tiene que repetir: ya va en la confirmación fija."""
+    if not quien_y_donde:
+        return ""
+    return (
+        ". Con quién es y el lugar (nombre, dirección y mapa) ya van en la "
+        "confirmación: no los repitas"
+    )
+
+
+def _quien_y_donde(result: dict[str, Any]) -> dict[str, Any]:
+    """075 — `agenda` y `lugar` de la respuesta de reservar o mover; {} sin ellos."""
+    out: dict[str, Any] = {}
+    con = _nombre_de(result.get("agenda"))
+    if con:
+        out["con"] = con
+    lugar = result.get("lugar")
+    nombre = _nombre_de(lugar)
+    if nombre and isinstance(lugar, dict):
+        def _texto(v: Any) -> str | None:
+            return v.strip() if isinstance(v, str) and v.strip() else None
+
+        out["lugar"] = {
+            "name": nombre,
+            "address": _texto(lugar.get("address")),
+            "mapsUrl": _texto(lugar.get("mapsUrl")),
+        }
+    return out
+
+
+def _con_quien(label: str, con: Any) -> str:
+    """La etiqueta con « con {quien}» si todavía no lo dice."""
+    if isinstance(con, str) and con.strip() and con.strip().casefold() not in label.casefold():
+        return f"{label} con {con.strip()}"
+    return label
+
+
+def _parte_del_lugar(lugar: Any) -> tuple[str | None, tuple[str, ...]]:
+    """075 — «Lugar: …» (nombre y dirección) y el mapa; y lo que ya quedó dicho."""
+    if not isinstance(lugar, dict) or not lugar.get("name"):
+        return None, ()
+    nombre, direccion, mapa = lugar["name"], lugar.get("address"), lugar.get("mapsUrl")
+    linea = f"Lugar: {nombre}" + (f", {direccion.rstrip('.')}" if direccion else "") + "."
+    if mapa:
+        linea += f"\nCómo llegar: {mapa}"
+    return linea, tuple(x for x in (direccion, mapa) if x)
 
 
 def _cobertura(query: dict[str, Any] | None) -> dict[str, Any]:
@@ -1579,6 +1645,7 @@ class ToolRuntime:
             [] if rechaza_recordatorios
             else vigentes(self.recordatorios, chosen.start_utc, datetime.now(timezone.utc))
         )
+        quien_y_donde = _quien_y_donde(result)
         self.booking_confirmation = {
             "label": chosen.label or result.get("label"),
             "meeting_url": meeting_url,
@@ -1586,6 +1653,7 @@ class ToolRuntime:
             "reminder_consent": bool(result.get("reminderConsent", False)),
             "recordatorios": tiempos,
             "recordatorios_rechazados": rechaza_recordatorios,
+            **quien_y_donde,
         }
         try:
             await self._ctx.crm.put_ficha(
@@ -1606,12 +1674,14 @@ class ToolRuntime:
                 if tiempos
                 else {}
             ),
+            **quien_y_donde,
             "instrucciones": (
                 "confirma el día COMPLETO y la hora tal cual dice label, "
                 "comparte meeting_url si viene y menciona lo que el negocio "
                 "pida para llegar preparado. Si enlace_pendiente es true, la "
                 "cita SÍ quedó: di que el enlace le llega por aquí en un "
                 "momento, no prometas uno que no tienes"
+                + _aviso_quien_y_donde(quien_y_donde)
             ),
         }
 
@@ -1687,19 +1757,28 @@ class ToolRuntime:
             # CRM conserva al mover el «no los quiero» de cuando se agendó y
             # Nea no lo ve. En la autoprueba el modelo los prometía al mover.
             movida = self.movida_confirmacion
-            partes = [f"Listo, tu cita quedó movida para {movida.get('label') or 'el nuevo horario'}."]
+            nuevo = _con_quien(movida.get("label") or "el nuevo horario", movida.get("con"))
+            partes = [f"Listo, tu cita quedó movida para {nuevo}."]
+            lugar, dicho = _parte_del_lugar(movida.get("lugar"))
+            if lugar:
+                partes.append(lugar)
             if movida.get("meeting_url"):
                 partes.append(f"Enlace de la reunión: {movida['meeting_url']}")
             elif movida.get("link_pending"):
                 partes.append("El enlace de la videollamada te llegará por aquí en un momento.")
-            return _con_lo_del_modelo(partes, text)
+            return _con_lo_del_modelo(partes, text, dicho)
         if not data:
             if self.aviso_de_recordatorios and "recordatorio" not in text.lower():
                 # El gate pidió el aviso y el modelo no lo escribió: va igual.
                 return f"{text.rstrip()}\n\n{self.aviso_de_recordatorios}"
             return text
-        label = data.get("label") or "el horario acordado"
+        label = _con_quien(data.get("label") or "el horario acordado", data.get("con"))
         parts = [f"Listo, tu cita quedó confirmada para {label}."]
+        # 075 — Dónde: el nombre del lugar, su dirección y el mapa, si el CRM
+        # los mandó al reservar. Sin `lugar`, el mensaje es el de siempre.
+        lugar, dicho = _parte_del_lugar(data.get("lugar"))
+        if lugar:
+            parts.append(lugar)
         if data.get("meeting_url"):
             parts.append(f"Enlace de la reunión: {data['meeting_url']}")
         elif data.get("link_pending"):
@@ -1712,7 +1791,7 @@ class ToolRuntime:
         )
         if linea:
             parts.append(linea)
-        return _con_lo_del_modelo(parts, text)
+        return _con_lo_del_modelo(parts, text, dicho)
 
     async def _mover_en_vez_de_reservar(
         self, chosen: OfferedSlot, payload: dict[str, Any]
@@ -1807,22 +1886,26 @@ class ToolRuntime:
             raise
         await self._ctx.store.clear_offered_slots(self._conv.id)
         self.booked = True
+        quien_y_donde = _quien_y_donde(result)
         if self._crm_raiz():
             meeting_url, link_pending = _meeting(result)
             self.movida_confirmacion = {
                 "label": chosen.label or result.get("label"),
                 "meeting_url": meeting_url,
                 "link_pending": link_pending,
+                **quien_y_donde,
             }
         return {
             "ok": True,
             "label": chosen.label or result.get("label"),
             "meeting_url": _meeting(result)[0],
             "enlace_pendiente": _meeting(result)[1],
+            **quien_y_donde,
             "instrucciones": (
                 "confirma que quedó movida, con el día COMPLETO y la hora tal "
                 "cual dice label; el link de la videollamada sigue siendo el "
                 "mismo salvo que aquí venga otro. No hables de recordatorios"
+                + _aviso_quien_y_donde(quien_y_donde)
             ),
         }
 

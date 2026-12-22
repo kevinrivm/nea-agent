@@ -492,3 +492,105 @@ def test_el_texto_nuevo_no_usa_vocabulario_de_un_sector():
     texto = " ".join(_lineas_servicios(CONTEXTO_075) + _lineas_profesionales(CONTEXTO_075)).casefold()
     # Los nombres y descripciones son DATOS del CRM; aquí son neutros.
     assert not [p for p in VOCABULARIO_DE_SECTOR if p in texto]
+
+
+# --- 6. Confirmación -----------------------------------------------------------
+
+from app.tools import _con_lo_del_modelo  # noqa: E402
+
+RESERVA_075 = {
+    "bookingId": "bk_1",
+    "meetingLink": None,
+    "linkPending": False,
+    "label": "mar 12 ene, 10:00",
+    "agenda": ANA,
+    "servicio": {"id": "srv_v1", "name": "Primera visita"},
+    "lugar": NORTE,
+}
+RESERVA_HOY = {k: v for k, v in RESERVA_075.items() if k not in ("agenda", "servicio", "lugar")}
+
+
+class _CrmQueReserva(_CrmDeHuecos):
+    def __init__(self, respuesta: dict[str, Any]) -> None:
+        super().__init__()
+        self.respuesta = respuesta
+        self.reservas: list[dict[str, Any]] = []
+        self.fichas: list[dict[str, Any]] = []
+
+    async def create_booking(self, conversation_id: str, start_utc: str, **kw: Any) -> dict[str, Any]:
+        self.reservas.append({"startUtc": start_utc, **kw})
+        return dict(self.respuesta)
+
+    async def reschedule_booking(self, conversation_id: str, start_utc: str, **kw: Any) -> dict[str, Any]:
+        self.reservas.append({"startUtc": start_utc, "mover": True, **kw})
+        return dict(self.respuesta)
+
+    async def put_ficha(self, conversation_id: str, ficha: dict[str, Any]) -> dict[str, Any]:
+        self.fichas.append(ficha)
+        return {}
+
+
+async def _reserva(respuesta: dict[str, Any], slots: list[dict[str, Any]] | None = None, accion="book_session"):
+    crm = _CrmQueReserva(respuesta)
+    crm.recordatorios_por_cita = True  # el raíz
+    if slots is not None:
+        crm.slots = slots
+    ctx, conv, runtime = await _runtime(crm)
+    ofrecidas = await runtime.execute("propose_slots", {})
+    start = ofrecidas["slots"][0]["start_utc"]
+    result = await runtime.execute(accion, {"start_utc": start, "dia_confirmado": "el martes"})
+    return crm, runtime, result
+
+
+async def test_la_reserva_no_manda_servicio_ni_agenda():
+    crm, runtime, result = await _reserva(RESERVA_075)
+    assert result["ok"] is True
+    assert crm.reservas == [{"startUtc": "2027-01-12T15:00:00Z"}]
+
+
+async def test_la_confirmacion_dice_con_quien_donde_direccion_y_mapa():
+    crm, runtime, result = await _reserva(RESERVA_075)
+    assert result["con"] == "Ana Ruiz"
+    assert result["lugar"] == NORTE
+    assert "no los repitas" in result["instrucciones"]
+    texto = runtime.finalize_reply("¡Listo! Te esperamos.")
+    assert texto.startswith("Listo, tu cita quedó confirmada para martes, 12 de enero, 10:00 con Ana Ruiz.")
+    assert "Lugar: Norte, Calle 1 # 2-3." in texto
+    assert "Cómo llegar: https://maps.example/norte" in texto
+
+
+async def test_sin_lugar_ni_agenda_la_confirmacion_es_la_de_hoy():
+    crm, runtime, result = await _reserva(RESERVA_HOY, slots=[_hora("2027-01-12T15:00:00.000Z")])
+    assert "con" not in result and "lugar" not in result
+    assert "no los repitas" not in result["instrucciones"]
+    texto = runtime.finalize_reply("¡Listo!")
+    assert texto == "Listo, tu cita quedó confirmada para martes, 12 de enero, 10:00."
+
+
+async def test_lugar_sin_direccion_ni_mapa_dice_solo_el_nombre():
+    crm, runtime, result = await _reserva({**RESERVA_075, "lugar": SUR})
+    texto = runtime.finalize_reply("")
+    assert "Lugar: Sur." in texto and "Cómo llegar" not in texto
+
+
+async def test_la_direccion_que_el_modelo_repite_no_sale_dos_veces():
+    crm, runtime, result = await _reserva(RESERVA_075)
+    texto = runtime.finalize_reply(
+        "¡Listo! La dirección es Calle 1 # 2-3. Trae tu documento de identidad.\n"
+        "Mapa: https://maps.example/norte"
+    )
+    assert texto.count("Calle 1 # 2-3") == 1
+    assert texto.count("https://maps.example/norte") == 1
+    assert "Trae tu documento de identidad." in texto
+
+
+def test_lo_del_modelo_sin_lugar_es_lo_de_hoy():
+    assert _con_lo_del_modelo(["Fijo."], "Trae tu documento.") == "Fijo.\n\nTrae tu documento."
+
+
+async def test_mover_en_el_raiz_tambien_dice_con_quien_y_donde():
+    crm, runtime, result = await _reserva(RESERVA_075, accion="reschedule_session")
+    assert crm.reservas[-1]["mover"] is True
+    texto = runtime.finalize_reply("")
+    assert texto.startswith("Listo, tu cita quedó movida para martes, 12 de enero, 10:00 con Ana Ruiz.")
+    assert "Lugar: Norte, Calle 1 # 2-3." in texto
