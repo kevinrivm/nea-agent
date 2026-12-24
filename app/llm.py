@@ -39,6 +39,27 @@ logger = logging.getLogger("nea.llm")
 SIN_ENTRENAMIENTO: dict[str, Any] = {"data_collection": "deny"}
 
 
+def cerrar_con_usuario(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Que la petición no termine en un turno del asistente.
+
+    El endpoint compatible de Anthropic sube todos los `system` al inicio. Una
+    corrección mandada como `assistant` + `system` queda entonces terminando en
+    el asistente, y los Claude recientes la rechazan con un 400 (no aceptan
+    «prefill»). Esos `system` del final viajan como un solo mensaje de usuario.
+    Cualquier otra conversación sale idéntica.
+    """
+    fin = len(messages)
+    while fin and messages[fin - 1].get("role") == "system":
+        fin -= 1
+    if fin == 0 or fin == len(messages) or messages[fin - 1].get("role") != "assistant":
+        return messages
+    aviso = "\n\n".join(str(m.get("content") or "") for m in messages[fin:])
+    return [
+        *messages[:fin],
+        {"role": "user", "content": f"[Instrucción interna del sistema; no la escribió el cliente]\n{aviso}"},
+    ]
+
+
 class LlmExhausted(Exception):
     """El LLM falló todos los reintentos — el turno debe degradar en silencio."""
 
@@ -374,7 +395,7 @@ class OpenAiLlm:
                 if extra:
                     kwargs["extra_body"] = extra
                 resp = await self._client.chat.completions.create(
-                    model=self._model, messages=messages, **kwargs
+                    model=self._model, messages=cerrar_con_usuario(messages), **kwargs
                 )
                 u = getattr(resp, "usage", None)
                 if u is not None:
