@@ -39,6 +39,27 @@ logger = logging.getLogger("nea.llm")
 SIN_ENTRENAMIENTO: dict[str, Any] = {"data_collection": "deny"}
 
 
+def cerrar_con_usuario(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Que la petición no termine en un turno del asistente.
+
+    El endpoint compatible de Anthropic sube todos los `system` al inicio. Una
+    corrección mandada como `assistant` + `system` queda entonces terminando en
+    el asistente, y los Claude recientes la rechazan con un 400 (no aceptan
+    «prefill»). Esos `system` del final viajan como un solo mensaje de usuario.
+    Cualquier otra conversación sale idéntica.
+    """
+    fin = len(messages)
+    while fin and messages[fin - 1].get("role") == "system":
+        fin -= 1
+    if fin == 0 or fin == len(messages) or messages[fin - 1].get("role") != "assistant":
+        return messages
+    aviso = "\n\n".join(str(m.get("content") or "") for m in messages[fin:])
+    return [
+        *messages[:fin],
+        {"role": "user", "content": f"[Instrucción interna del sistema; no la escribió el cliente]\n{aviso}"},
+    ]
+
+
 class LlmExhausted(Exception):
     """El LLM falló todos los reintentos — el turno debe degradar en silencio."""
 
@@ -122,6 +143,7 @@ class OpenAiLlm:
         reasoning_effort: str = "",
         provider_sort: str = "",
         timeout: float = DEFAULT_TIMEOUT,
+        transcribe_base_url: str = "",
     ) -> None:
         # base_url ≠ None → proveedor OpenAI-compatible (p. ej. OpenRouter,
         # para el bench de modelos del 002). Ojo: la transcripción de audio
@@ -156,7 +178,17 @@ class OpenAiLlm:
         # transcripción: el audio se manda DENTRO del chat, a un modelo que
         # sepa oír. Se decide aquí y no en cada llamada para que el camino sea
         # el mismo durante toda la vida del proceso.
-        self._audio_por_chat = base_url is not None
+        self._audio_por_chat = base_url is not None and not transcribe_base_url
+        # Un servicio de voz aparte (p. ej. un Whisper propio). No recibe la
+        # llave del proveedor ni la del CRM: no son suyas.
+        self._audio_client = (
+            AsyncOpenAI(
+                api_key="sin-llave", base_url=transcribe_base_url,
+                timeout=timeout, max_retries=0,
+            )
+            if transcribe_base_url
+            else self._client
+        )
         # Contadores de uso (para el bench de costos del 002): tokens reales
         # reportados por el proveedor, acumulados por instancia.
         self.usage = {"prompt": 0, "cached": 0, "completion": 0, "llamadas": 0}
@@ -187,7 +219,7 @@ class OpenAiLlm:
         content_type = (mime or "audio/ogg").split(";")[0].strip()
         for attempt in range(2):
             try:
-                resp = await self._client.audio.transcriptions.create(
+                resp = await self._audio_client.audio.transcriptions.create(
                     model=self._transcribe_model,
                     file=(filename, data, content_type),
                     language="es",
@@ -374,7 +406,7 @@ class OpenAiLlm:
                 if extra:
                     kwargs["extra_body"] = extra
                 resp = await self._client.chat.completions.create(
-                    model=self._model, messages=messages, **kwargs
+                    model=self._model, messages=cerrar_con_usuario(messages), **kwargs
                 )
                 u = getattr(resp, "usage", None)
                 if u is not None:
@@ -469,7 +501,9 @@ class LlmPorElCrm:
         reasoning_effort: str = "",
         provider_sort: str = "",
         timeout: float = DEFAULT_TIMEOUT,
+        transcribe_base_url: str = "",
     ) -> None:
+        self._transcribe_base_url = transcribe_base_url
         self._crm = crm_base_url.rstrip("/")
         self._api_key = api_key
         self._perfil = perfil  # ProfileProvider (o None en pruebas)
@@ -512,6 +546,7 @@ class LlmPorElCrm:
                 reasoning_effort=self._reasoning_effort,
                 provider_sort=self._provider_sort,
                 timeout=self._timeout,
+                transcribe_base_url=self._transcribe_base_url,
             )
             self._clientes[clave] = cliente
             logger.info("llm por el CRM: pienso con %s", model)
