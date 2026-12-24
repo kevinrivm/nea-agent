@@ -10,6 +10,10 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 - **Con Claude, la segunda vuelta ya no falla.** Cuando un candado pide corregir la respuesta, Nea manda `assistant` + `system`. El endpoint compatible de Anthropic sube los `system` al inicio, la petición queda terminando en el asistente y contesta `400` («does not support assistant message prefill»): el turno acababa en silencio y traspaso. Esos `system` del final viajan ahora como mensaje de usuario marcado como instrucción interna (`cerrar_con_usuario`, `app/llm.py`). Aplica con cualquier proveedor; las demás peticiones salen idénticas.
 
+### Nuevo
+
+- **Transcripción en un servicio aparte** (`LLM_TRANSCRIBE_BASE_URL`). Con un modelo que no oye, como Claude, las notas de voz pueden ir a un Whisper propio compatible con OpenAI. No recibe la llave del CRM ni la del proveedor. Sin la variable nada cambia. No aplica en multi-organización.
+
 ## 2.1.0 — 2026-12-22
 
 El sector del negocio y dos meses de mejoras en cómo contesta Nea. Lo que se

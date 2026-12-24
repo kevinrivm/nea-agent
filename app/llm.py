@@ -143,6 +143,7 @@ class OpenAiLlm:
         reasoning_effort: str = "",
         provider_sort: str = "",
         timeout: float = DEFAULT_TIMEOUT,
+        transcribe_base_url: str = "",
     ) -> None:
         # base_url ≠ None → proveedor OpenAI-compatible (p. ej. OpenRouter,
         # para el bench de modelos del 002). Ojo: la transcripción de audio
@@ -177,7 +178,17 @@ class OpenAiLlm:
         # transcripción: el audio se manda DENTRO del chat, a un modelo que
         # sepa oír. Se decide aquí y no en cada llamada para que el camino sea
         # el mismo durante toda la vida del proceso.
-        self._audio_por_chat = base_url is not None
+        self._audio_por_chat = base_url is not None and not transcribe_base_url
+        # Un servicio de voz aparte (p. ej. un Whisper propio). No recibe la
+        # llave del proveedor ni la del CRM: no son suyas.
+        self._audio_client = (
+            AsyncOpenAI(
+                api_key="sin-llave", base_url=transcribe_base_url,
+                timeout=timeout, max_retries=0,
+            )
+            if transcribe_base_url
+            else self._client
+        )
         # Contadores de uso (para el bench de costos del 002): tokens reales
         # reportados por el proveedor, acumulados por instancia.
         self.usage = {"prompt": 0, "cached": 0, "completion": 0, "llamadas": 0}
@@ -208,7 +219,7 @@ class OpenAiLlm:
         content_type = (mime or "audio/ogg").split(";")[0].strip()
         for attempt in range(2):
             try:
-                resp = await self._client.audio.transcriptions.create(
+                resp = await self._audio_client.audio.transcriptions.create(
                     model=self._transcribe_model,
                     file=(filename, data, content_type),
                     language="es",
@@ -490,7 +501,9 @@ class LlmPorElCrm:
         reasoning_effort: str = "",
         provider_sort: str = "",
         timeout: float = DEFAULT_TIMEOUT,
+        transcribe_base_url: str = "",
     ) -> None:
+        self._transcribe_base_url = transcribe_base_url
         self._crm = crm_base_url.rstrip("/")
         self._api_key = api_key
         self._perfil = perfil  # ProfileProvider (o None en pruebas)
@@ -533,6 +546,7 @@ class LlmPorElCrm:
                 reasoning_effort=self._reasoning_effort,
                 provider_sort=self._provider_sort,
                 timeout=self._timeout,
+                transcribe_base_url=self._transcribe_base_url,
             )
             self._clientes[clave] = cliente
             logger.info("llm por el CRM: pienso con %s", model)

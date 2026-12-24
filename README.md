@@ -244,6 +244,7 @@ dale a tu servidor credenciales del registro, o Coolify no podrá descargarlo.
 | `LLM_BASE_URL` | Con OpenRouter, `https://openrouter.ai/api/v1` | OpenAI |
 | `LLM_MODEL` | Un modelo rápido que use herramientas. En OpenRouter lleva prefijo: `z-ai/glm-5.3-flash`. Pensando por el CRM manda el modelo de Ajustes → IA; este es el respaldo | `gpt-4o-mini` |
 | `LLM_TRANSCRIBE_MODEL` | El que oye las notas de voz. Fuera de OpenAI, uno que acepte audio: `google/gemini-2.5-flash` | `whisper-1`, que solo existe en OpenAI. Con otro proveedor, o pensando por el CRM, Nea usa `google/gemini-3.5-flash-lite` |
+| `LLM_TRANSCRIBE_BASE_URL` | Opcional. Un servicio de voz propio compatible con OpenAI, en tu red interna: `http://whisper:8080/v1`. Nea lo llama sin llave. Sirve cuando el modelo que conversa no oye, como Claude. No aplica en multi-organización | Las notas de voz van al proveedor de siempre |
 | `ALLOWED_WA_IDS` | Mientras pruebas, tu número (`5215512345678`) o tu identidad de Instagram (`ig:…`) | Nea le contesta a todos |
 
 `VOCERO_MODE` se queda vacía: eso es el modo estándar. Lo demás (zona horaria,
