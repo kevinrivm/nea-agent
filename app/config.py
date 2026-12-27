@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     # Esfuerzo de razonamiento del modelo. "minimal" lo baja al mínimo.
     #
     # El razonamiento se cobra en segundos que el cliente pasa mirando
-    # "escribiendo…". Medido en huaraches-nea el 7-sep contra GLM 5.3 Flash:
+    # "escribiendo…". Medido en una tienda el 7-sep contra GLM 5.3 Flash:
     # con razonamiento, 150 tokens PENSANDO por cada 146 caracteres de
     # respuesta y 4.4 s; con "minimal", 2.0 s y cero. El mismo modelo y la
     # misma respuesta.
@@ -163,7 +163,7 @@ class Settings(BaseSettings):
 
     # NO hay tope de tokens de salida, y es una decisión, no un olvido.
     #
-    # En huaraches se puso uno el 8-sep con un banco que prometía partir a la
+    # En una tienda se puso uno el 8-sep con un banco que prometía partir a la
     # mitad el peor caso. En producción hizo lo contrario: el modelo gastaba
     # los tokens razonando, chocaba con la pared y había que repetir la
     # llamada entera. Un turno de 53 s. El tope convertía UNA llamada lenta en
