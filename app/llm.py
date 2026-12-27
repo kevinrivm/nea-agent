@@ -324,7 +324,7 @@ class OpenAiLlm:
 
         OJO con `reasoning: {"exclude": true}`: parece lo mismo que "minimal"
         y no lo es. Oculta el razonamiento de la respuesta pero el modelo lo
-        SIGUE generando - medido en huaraches el 8-sep: 650 tokens y 19.7 s de
+        SIGUE generando - medido en una tienda el 8-sep: 650 tokens y 19.7 s de
         mediana contra 67 y 7.7 s con "minimal". Que nadie lo "mejore".
         """
         extra: dict[str, Any] = {"provider": dict(SIN_ENTRENAMIENTO)}

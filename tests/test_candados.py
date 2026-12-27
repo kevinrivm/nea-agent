@@ -1,4 +1,4 @@
-"""Candados de la respuesta, con frases reales de REMI Arcade (nov-2026)."""
+"""Candados de la respuesta, con frases como las que escribió el modelo en una tienda (nov-2026)."""
 import pytest
 
 from app.candados import (
@@ -25,9 +25,9 @@ PROMESAS = [
 # Ofertas, condiciones o descripciones del proceso: NO son promesas.
 NO_PROMESAS = [
     "¿Quieres que el equipo te confirme lo del tablero solo?",
-    "Si prefieres depósito o transferencia ($3,699), te paso con el equipo para que te comparta los datos. ¿Cómo te acomoda? 🕹️",
+    "Si prefieres depósito o transferencia ($1,500), te paso con el equipo para que te comparta los datos. ¿Cómo te acomoda? 🕹️",
     "Antes de comprar, el equipo te confirma hasta 5 juegos que te interesen. ¿Cuál sería?",
-    "Aquí la compras: https://remiarcade.com.mx/checkout/nova-arcade-twin, o por transferencia a $3,699 (el equipo te manda los datos por aquí) 🕹️",
+    "Aquí la compras: https://tienda.example/checkout/producto-uno, o por transferencia a $1,500 (el equipo te manda los datos por aquí) 🕹️",
     "¿Te late que te pase con el equipo para confirmarlo?",
     "Si quieres, te paso esos 4 al equipo para que te los confirme.",
     "¡Buena elección! Mortal Kombat 1, 2 y 3 vienen incluidos 👾 ¿Va para tu casa o es regalo?",
@@ -54,11 +54,11 @@ def test_afirma_agendado():
 
 
 def test_enlaces_ajenos():
-    conocido = "Catálogo: https://remiarcade.com.mx/juegos y compra en https://remiarcade.com.mx/checkout/nova-arcade-twin"
-    assert enlaces_ajenos("Aquí está la lista: https://remiarcade.com.mx/juegos/.", conocido) == []
-    assert enlaces_ajenos("Aquí: www.remiarcade.com.mx/juegos", conocido) == []
-    assert enlaces_ajenos("Mira https://remiarcade.com.mx/catalogo-diseños", conocido) == [
-        "https://remiarcade.com.mx/catalogo-diseños"
+    conocido = "Catálogo: https://tienda.example/juegos y compra en https://tienda.example/checkout/producto-uno"
+    assert enlaces_ajenos("Aquí está la lista: https://tienda.example/juegos/.", conocido) == []
+    assert enlaces_ajenos("Aquí: www.tienda.example/juegos", conocido) == []
+    assert enlaces_ajenos("Mira https://tienda.example/catalogo-diseños", conocido) == [
+        "https://tienda.example/catalogo-diseños"
     ]
     assert enlaces_ajenos("Sin enlaces", conocido) == []
 
@@ -137,7 +137,7 @@ async def test_una_oferta_no_traspasa(respx_mock):
 
 
 async def test_un_enlace_inventado_pide_otra_respuesta(respx_mock):
-    inventado = "Mira todos los diseños aquí: https://remiarcade.com.mx/catalogo-secreto"
+    inventado = "Mira todos los diseños aquí: https://tienda.example/catalogo-secreto"
     bueno = "Tenemos más de 100 diseños de vinil. ¿Qué personaje te gustaría?"
     ctx, _, enviados = await _turno(respx_mock, [LlmReply(content=inventado), LlmReply(content=bueno)])
     assert enviados == [bueno]
@@ -146,7 +146,7 @@ async def test_un_enlace_inventado_pide_otra_respuesta(respx_mock):
 
 
 async def test_si_insiste_el_enlace_se_quita(respx_mock):
-    inventado = "Mira todos los diseños aquí: https://remiarcade.com.mx/catalogo-secreto y dime cuál."
+    inventado = "Mira todos los diseños aquí: https://tienda.example/catalogo-secreto y dime cuál."
     _, _, enviados = await _turno(respx_mock, [LlmReply(content=inventado), LlmReply(content=inventado)])
     assert len(enviados) == 1
     assert "http" not in enviados[0]
@@ -170,13 +170,13 @@ async def test_una_pregunta_normal_no_lleva_alerta(respx_mock):
 
 
 # vocerocrm-cloud 248 — «te mandé el folleto» sin haberlo mandado
-# (adventuresgi, 1-dic-2026), y frases que hablan de un envío que sí ocurrió.
+# (un negocio de excursiones, 1-dic-2026), y frases que hablan de un envío que sí ocurrió.
 from app.candados import afirma_documento_enviado  # noqa: E402
 
 ENVIOS_AFIRMADOS = [
-    "¡Claro que sí! Tenemos el curso de escalada en Jilotepec, para principiantes e intermedios — te mandé el folleto con todos los detalles 🙌",
+    "¡Claro que sí! Tenemos el curso de escalada en Valle Verde, para principiantes e intermedios — te mandé el folleto con todos los detalles 🙌",
     "Te acabo de mandar el folleto con el itinerario completo 🏔️",
-    "¡Sin bronca! Ahí te va de nuevo el folleto de La Malinche 🏔️",
+    "¡Sin bronca! Ahí te va de nuevo el folleto de Cerro Azul 🏔️",
     "Ya te lo mandé, revísalo.",
     "Te comparto el PDF con las formas de pago.",
 ]

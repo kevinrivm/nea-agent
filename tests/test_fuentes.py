@@ -257,7 +257,7 @@ async def test_cliente_cloud_pega_a_la_ruta_del_crm_con_su_tope():
         ruta = m.post("/api/brains/fuentes/buscar").mock(
             return_value=httpx.Response(200, json=_respuesta(found=[MS6]))
         )
-        crm = BrainsCrmClient("http://crm.test", "secreto", "remiarcade")
+        crm = BrainsCrmClient("http://crm.test", "secreto", "tienda-demo")
         r = await crm.buscar_en_fuente("cv_1", "fu_catalogo", "metal slug 6")
         await crm.aclose()
     assert r["found"] == [MS6]
@@ -275,7 +275,7 @@ async def test_cliente_cloud_un_404_es_error_del_crm():
 
     with respx.mock(base_url="http://crm.test") as m:
         m.post("/api/brains/fuentes/buscar").mock(return_value=httpx.Response(404, json={"error": {"code": "not_found"}}))
-        crm = BrainsCrmClient("http://crm.test", "secreto", "remiarcade")
+        crm = BrainsCrmClient("http://crm.test", "secreto", "tienda-demo")
         try:
             await crm.buscar_en_fuente("cv_1", "fu_x", "x")
             raise AssertionError("debió fallar")

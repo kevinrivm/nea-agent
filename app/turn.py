@@ -727,7 +727,7 @@ async def _responder(
         runtime.handoff_reason = "hostilidad"
     # Lo que se promete se hace: «le pido al equipo que te escriba» sin
     # llamar `handoff` dejaba al lead esperando a alguien que no sabía que
-    # tenía que escribir (REMI Arcade, nov-2026). El traspaso va después de
+    # tenía que escribir (una tienda en línea, nov-2026). El traspaso va después de
     # la respuesta, como cualquier otro.
     if runtime.handoff_reason is None and promete_traspaso(final_text):
         logger.warning("turno %s: prometió que una persona le escribe — traspaso", crm_conv_id)

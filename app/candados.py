@@ -7,7 +7,7 @@ redacción, el código decide.
 
 - **Traspaso prometido** (`promete_traspaso`): «le pido al equipo que te
   confirme, en un momento te escriben por aquí» sin llamar `handoff`. En
-  REMI Arcade (nov-2026) el lead se quedaba esperando a alguien que nunca
+  una tienda en línea (nov-2026) el lead se quedaba esperando a alguien que nunca
   supo que tenía que escribir. Si la respuesta lo promete, el traspaso se hace.
 - **Cita que no se agendó** (`afirma_agendado`): «tu cita quedó confirmada»
   sin que `book_*` haya reservado. Se le pide otra respuesta.
@@ -131,7 +131,7 @@ _ENVIO_DE_ARCHIVO = tuple(
 def afirma_documento_enviado(texto: str | None, solo_archivos: bool = False) -> bool:
     """¿La respuesta dice que le acaba de mandar un archivo al cliente?
 
-    Sirve para atrapar el caso real del 1-dic-2026 (adventuresgi): «te mandé el
+    Sirve para atrapar el caso real del 1-dic-2026 (un negocio de excursiones): «te mandé el
     folleto con todos los detalles» sin haber llamado `enviar_documento`. El
     cliente se queda buscando un PDF que nunca llegó.
 

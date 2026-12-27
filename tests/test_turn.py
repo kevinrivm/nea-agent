@@ -139,7 +139,7 @@ async def test_el_texto_junto_a_una_herramienta_no_se_da_por_dicho(ctx, client, 
 async def test_no_repite_palabra_por_palabra_un_mensaje_ya_enviado(ctx, client, respx_mock):
     """El saludo del principio a media conversación: se le pide otra."""
     routes = mock_crm_basics(respx_mock)
-    saludo = "¡Hola Guillermo! Soy Nea, de AISHIA. Para ubicarte rápido, ¿qué servicio vendes tú?"
+    saludo = "¡Hola Ana! Soy Nea, de AISHIA. Para ubicarte rápido, ¿qué servicio vendes tú?"
     ctx.llm.replies = [LlmReply(content=saludo)]
     await despachar(client, ctx, text="hola", wamid="wamid.r1")
     await asyncio.sleep(0.25)

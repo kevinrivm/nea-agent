@@ -22,10 +22,10 @@ from app.tools import (
 from tests.conftest import crm_context, despachar, make_ctx, mock_crm_basics
 
 FOLLETO = {
-    "id": "doc_malinche",
-    "name": "Folleto La Malinche",
-    "whenToUse": "Cuando pregunten por la Malinche o pidan el itinerario",
-    "departures": ["La Malinche · cumbre al amanecer — 5 y 6 dic 2026"],
+    "id": "doc_cerro",
+    "name": "Folleto Cerro Azul",
+    "whenToUse": "Cuando pregunten por Cerro Azul o pidan el itinerario",
+    "departures": ["Cerro Azul · cumbre al amanecer — 5 y 6 dic 2026"],
 }
 PAGOS = {"id": "doc_pagos", "name": "Métodos de pago", "whenToUse": "Cuando pregunten cómo pagar", "departures": []}
 TERCERO = {"id": "doc_izta", "name": "Folleto Izta", "whenToUse": "Izta", "departures": []}
@@ -95,11 +95,11 @@ def test_con_documentos_la_herramienta_lista_ids_cuando_y_salidas():
     [schema] = con_enviar_documento([], [FOLLETO, PAGOS])
     f = schema["function"]
     assert f["name"] == "enviar_documento"
-    assert f["parameters"]["properties"]["documento"]["enum"] == ["doc_malinche", "doc_pagos"]
-    assert "doc_malinche: Folleto La Malinche — Cuando pregunten por la Malinche" in f["description"]
+    assert f["parameters"]["properties"]["documento"]["enum"] == ["doc_cerro", "doc_pagos"]
+    assert "doc_cerro: Folleto Cerro Azul — Cuando pregunten por Cerro Azul" in f["description"]
     assert "5 y 6 dic 2026" in f["description"]
     regla = " ".join(_lineas_documentos({"documents": [FOLLETO]}))
-    assert "«Folleto La Malinche»" in regla
+    assert "«Folleto Cerro Azul»" in regla
     assert "enviar_documento" in regla
     # 1-dic-2026: con una frase de ejemplo («te mandé el folleto…») el modelo la
     # escribía sin llamar la herramienta. La regla pide la llamada primero y no
@@ -121,15 +121,15 @@ async def test_manda_el_folleto_y_despues_el_texto(respx_mock):
     rutas = _con_documentos(respx_mock, [FOLLETO])
     pedidos = _crm_que_manda(ctx, [])
     ctx.llm.replies = [
-        _llamada("doc_malinche"),
+        _llamada("doc_cerro"),
         LlmReply(content="¡Te mandé el folleto con el itinerario completo! 🏔️"),
     ]
-    await _turno(ctx, "me pasas info de la malinche?")
+    await _turno(ctx, "me pasas info de cerro azul?")
 
     primera = ctx.llm.calls[0]
     assert "enviar_documento" in _nombres(primera["tools"])
     assert "DOCUMENTOS que puedes mandar" in primera["messages"][0]["content"]
-    assert pedidos == [("doc_malinche", False)]
+    assert pedidos == [("doc_cerro", False)]
     resultado = ctx.llm.calls[1]["messages"][-1]
     assert resultado["role"] == "tool"
     assert "ya le llegó el PDF" in resultado["content"]
@@ -150,8 +150,8 @@ async def test_si_el_crm_no_lo_manda_el_modelo_no_puede_decir_que_lo_mando(respx
     ctx = make_ctx()
     _con_documentos(respx_mock, [FOLLETO])
     _crm_que_manda(ctx, [CrmConflict("canal_sin_documentos")])
-    ctx.llm.replies = [_llamada("doc_malinche"), LlmReply(content="Te cuento: la Malinche…")]
-    await _turno(ctx, "info de la malinche")
+    ctx.llm.replies = [_llamada("doc_cerro"), LlmReply(content="Te cuento: Cerro Azul…")]
+    await _turno(ctx, "info de cerro azul")
     resultado = ctx.llm.calls[1]["messages"][-1]["content"]
     assert "canal_sin_documentos" in resultado
     assert "NO digas que lo mandaste" in resultado
@@ -161,7 +161,7 @@ async def test_ya_enviado_le_dice_que_esta_arriba(respx_mock):
     ctx = make_ctx()
     _con_documentos(respx_mock, [FOLLETO])
     _crm_que_manda(ctx, [CrmConflict("ya_enviado")])
-    ctx.llm.replies = [_llamada("doc_malinche"), LlmReply(content="Lo tienes arriba en el chat 👆")]
+    ctx.llm.replies = [_llamada("doc_cerro"), LlmReply(content="Lo tienes arriba en el chat 👆")]
     await _turno(ctx, "otra vez la info")
     resultado = ctx.llm.calls[1]["messages"][-1]["content"]
     assert "ya_enviado" in resultado
@@ -172,16 +172,16 @@ async def test_reenviar_viaja_al_crm(respx_mock):
     ctx = make_ctx()
     _con_documentos(respx_mock, [FOLLETO])
     pedidos = _crm_que_manda(ctx, [])
-    ctx.llm.replies = [_llamada("doc_malinche", reenviar=True), LlmReply(content="Te lo reenvié.")]
+    ctx.llm.replies = [_llamada("doc_cerro", reenviar=True), LlmReply(content="Te lo reenvié.")]
     await _turno(ctx, "no me llegó, me lo mandas otra vez?")
-    assert pedidos == [("doc_malinche", True)]
+    assert pedidos == [("doc_cerro", True)]
 
 
 async def test_un_fallo_de_red_tampoco_cuenta_como_enviado(respx_mock):
     ctx = make_ctx()
     _con_documentos(respx_mock, [FOLLETO])
     _crm_que_manda(ctx, [CrmError("timeout")])
-    ctx.llm.replies = [_llamada("doc_malinche"), LlmReply(content="Te cuento por aquí.")]
+    ctx.llm.replies = [_llamada("doc_cerro"), LlmReply(content="Te cuento por aquí.")]
     await _turno(ctx, "info")
     assert "no_enviado" in ctx.llm.calls[1]["messages"][-1]["content"]
 
@@ -191,15 +191,15 @@ async def test_maximo_dos_por_turno_y_sin_repetir(respx_mock):
     _con_documentos(respx_mock, [FOLLETO, PAGOS, TERCERO])
     pedidos = _crm_que_manda(ctx, [])
     ctx.llm.replies = [
-        _llamada("doc_malinche", "a"),
-        _llamada("doc_malinche", "b"),
+        _llamada("doc_cerro", "a"),
+        _llamada("doc_cerro", "b"),
         _llamada("doc_pagos", "c"),
         _llamada("doc_izta", "d"),
         LlmReply(content="Listo, te mandé el folleto y los métodos de pago."),
     ]
     await _turno(ctx, "mándame todo")
     assert MAX_DOCUMENTOS_POR_TURNO == 2
-    assert pedidos == [("doc_malinche", False), ("doc_pagos", False)]
+    assert pedidos == [("doc_cerro", False), ("doc_pagos", False)]
     # El mock guarda la MISMA lista de mensajes en cada llamada: se leen todos
     # los resultados de herramienta de la conversación final, en orden.
     herramientas = [m["content"] for m in ctx.llm.calls[-1]["messages"] if m.get("role") == "tool"]
@@ -228,23 +228,23 @@ async def test_el_cliente_manda_despacho_y_traduce_las_negativas():
     crm.registrar_despacho("cv_1", "dsp_1")
     ruta = respx.post("http://crm.test/api/brains/documentos/enviar")
     ruta.mock(return_value=httpx.Response(201, json={"message": {"id": "msg_1", "status": "sent"}}))
-    r = await crm.enviar_documento("cv_1", "doc_malinche", reenviar=True)
+    r = await crm.enviar_documento("cv_1", "doc_cerro", reenviar=True)
     assert r["message"]["id"] == "msg_1"
     import json
 
     cuerpo = json.loads(ruta.calls.last.request.content)
-    assert cuerpo == {"dispatchId": "dsp_1", "conversationId": "cv_1", "documentId": "doc_malinche", "reenviar": True}
+    assert cuerpo == {"dispatchId": "dsp_1", "conversationId": "cv_1", "documentId": "doc_cerro", "reenviar": True}
 
     ruta.mock(return_value=httpx.Response(409, json={"error": {"code": "ya_enviado", "message": "x"}}))
     try:
-        await crm.enviar_documento("cv_1", "doc_malinche")
+        await crm.enviar_documento("cv_1", "doc_cerro")
         raise AssertionError("debió negar")
     except CrmConflict as exc:
         assert exc.code == "ya_enviado"
 
     ruta.mock(return_value=httpx.Response(422, json={"error": {"code": "canal_sin_documentos", "message": "x"}}))
     try:
-        await crm.enviar_documento("cv_1", "doc_malinche")
+        await crm.enviar_documento("cv_1", "doc_cerro")
         raise AssertionError("debió negar")
     except CrmConflict as exc:
         assert exc.code == "canal_sin_documentos"
@@ -254,17 +254,17 @@ async def test_el_cliente_manda_despacho_y_traduce_las_negativas():
 
 
 async def test_dice_que_lo_mando_sin_mandarlo_y_se_corrige_mandandolo(respx_mock):
-    """Caso real (adventuresgi, 1-dic-2026): «te mandé el folleto» sin llamar la herramienta."""
+    """Caso real (un negocio de excursiones, 1-dic-2026): «te mandé el folleto» sin llamar la herramienta."""
     ctx = make_ctx()
     rutas = _con_documentos(respx_mock, [FOLLETO])
     pedidos = _crm_que_manda(ctx, [])
     ctx.llm.replies = [
         LlmReply(content="¡Claro! Te mandé el folleto con todos los detalles 🙌"),
-        _llamada("doc_malinche"),
+        _llamada("doc_cerro"),
         LlmReply(content="Te acabo de mandar el folleto con el itinerario 🏔️"),
     ]
-    await _turno(ctx, "me pasas info de la malinche?")
-    assert pedidos == [("doc_malinche", False)]
+    await _turno(ctx, "me pasas info de cerro azul?")
+    assert pedidos == [("doc_cerro", False)]
     correccion = [m["content"] for m in ctx.llm.calls[1]["messages"] if m.get("role") == "system"][-1]
     assert "no llamaste enviar_documento" in correccion
     assert rutas["messages"].called
@@ -279,7 +279,7 @@ async def test_si_insiste_sin_mandarlo_pasa_a_una_persona(respx_mock):
         LlmReply(content="Te mandé el folleto 🙌"),
         LlmReply(content="Ya te lo mandé, revísalo."),
     ]
-    await _turno(ctx, "info de la malinche")
+    await _turno(ctx, "info de cerro azul")
     assert pedidos == []
     assert rutas["handoff"].called
 

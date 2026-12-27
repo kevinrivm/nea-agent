@@ -1,7 +1,7 @@
 """Los ajustes de velocidad: razonamiento al minimo y ruteo por rendimiento.
 
 El razonamiento del modelo se cobra en segundos que el cliente pasa mirando
-"escribiendo…". Medido en huaraches-nea contra GLM 5.3 Flash: con razonamiento,
+"escribiendo…". Medido en una tienda contra GLM 5.3 Flash: con razonamiento,
 4.4 s y 150 tokens PENSANDO por cada 146 caracteres de respuesta; con
 "minimal", 2.0 s y cero. Y la misma llamada tardaba 5.4 s o 19.6 s segun a que
 proveedor la ruteara OpenRouter — mas varianza que cualquier arreglo del
