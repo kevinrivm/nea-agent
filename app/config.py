@@ -121,6 +121,12 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Servicio de transcripción aparte, compatible con OpenAI (p. ej. un
+    # Whisper propio en la misma red). Con valor, las notas de voz van a
+    # `{url}/audio/transcriptions` y no al modelo que conversa. Se llama sin
+    # llave: pensado para la red interna.
+    llm_transcribe_base_url: str = ""
+
     # Esfuerzo de razonamiento del modelo. "minimal" lo baja al mínimo.
     #
     # El razonamiento se cobra en segundos que el cliente pasa mirando
@@ -268,7 +274,11 @@ class Settings(BaseSettings):
         # Pensando por el CRM también hay proveedor propio: el proxy reenvía el
         # chat, y el audio viaja dentro del chat (app/llm.py).
         por_chat = bool(self.llm_base_url) or self.piensa_por_el_crm
-        return por_chat and self.llm_transcribe_model == "whisper-1"
+        return (
+            por_chat
+            and self.llm_transcribe_model == "whisper-1"
+            and not self.llm_transcribe_base_url
+        )
 
     @property
     def piensa_por_el_crm(self) -> bool:
