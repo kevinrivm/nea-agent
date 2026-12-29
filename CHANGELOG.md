@@ -33,6 +33,15 @@ Sin migraciones ni variables nuevas. Con un CRM anterior a la
 - **`move_stage` en cloud.** El cliente cloud manda `/api/bot/stage` a `POST /api/brains/stage`; la herramienta aparece en cuanto el CRM pone `lead.nextStages` en el contexto (vocerocrm-cloud, mismo PR).
 - **El ensayo imita la cita viva**: reservar encima de la cita del contexto da `ya_tiene_cita`, y esa cita se puede mover o cancelar en el ensayo.
 
+### Arreglado
+
+- **Las notas de voz se transcriben también con proveedores que solo aceptan
+  `wav` y `mp3`** (`app/llm.py`). El campo `input_audio.format` es una etiqueta
+  para el enum de la pasarela, no el contenedor real: el modelo decodifica el
+  audio por su contenido. Mandar `ogg` —lo que manda WhatsApp en cada nota de
+  voz— hacía que NVIDIA NIM respondiera 400 y que toda nota se degradara en
+  silencio. Ahora se manda `mp3`, salvo `wav`, que se manda como `wav`.
+
 ### Nuevo
 
 - **Campos de ficha que define cada negocio** (vocerocrm-cloud 308). Si el contexto trae `fichaFields` (`[{key, label, hint}]`, hasta 12), `update_ficha` suma en ese turno una propiedad de texto por campo (etiqueta y pista en la descripción, ninguna obligatoria) y el prompt los lista y pide guardarlos con `update_ficha` en cuanto el cliente lo diga, con sus palabras resumidas en una línea, sin hacer preguntas solo para llenarlos. Se guardan con la llamada de siempre, con `key` como nombre del argumento. Se descarta sin error lo que no cumpla: entradas que no son objeto, `key` vacía, de más de 60 caracteres o con algo más que minúsculas, números y guion bajo, repetidas, las que chocan con una clave fija (`calificado`, `resultado`, `cierre_sin_rumbo`, `rubro`, `rol`, `tamano_aprox`, `sistemas`, `dolor_principal`, `geo`, `notas`) y lo que pase de los primeros 12 válidos. Con `update_ficha` apagada en el perfil, ni campos ni líneas. Sin `fichaFields` (o sin ningún campo válido) el catálogo y el prompt son idénticos a los de antes, comprobado con comparación exacta en `tests/test_ficha_campos.py`.
